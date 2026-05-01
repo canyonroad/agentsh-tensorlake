@@ -58,9 +58,12 @@ __pycache__/
 *.egg-info/
 .venv/
 .env
+.tensorlake/
 *.snapshot.json
 DETECT.md.tmp
 ```
+
+(`.tensorlake/` holds the local CLI's `config.toml` after `tensorlake login` — keep it out of git.)
 
 - [ ] **Step 3: Copy MIT LICENSE from daytona-test**
 
