@@ -6,7 +6,7 @@
 
 ## Goal
 
-Ship a public reference example showing how to deploy [agentsh](https://github.com/canyonroad/agentsh) v0.18.0 inside a [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandbox, structurally parallel to `canyonroad/agentsh-daytona` and `canyonroad/e2b-agentsh`.
+Ship a public reference example showing how to deploy [agentsh](https://github.com/canyonroad/agentsh) v0.19.0 inside a [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandbox, structurally parallel to `canyonroad/agentsh-daytona` and `canyonroad/e2b-agentsh`.
 
 The example must:
 
@@ -36,7 +36,7 @@ agentsh-tensorlake/
 ├── README.md                # Why, how, Protection Score (filled from DETECT.md)
 ├── LICENSE                  # MIT
 ├── pyproject.toml           # Deps under [project.dependencies]: tensorlake, anthropic. Project name "agentsh-tensorlake-demo", installable via `pip install -e .`.
-├── build_image.py           # Python Image() builder → registers "agentsh-sandbox-v0_18_0"
+├── build_image.py           # Python Image() builder → registers "agentsh-sandbox-v0_19_0"
 ├── config.yaml              # agentsh server config: FUSE, Landlock, DLP, ptrace, env_inject
 ├── default.yaml             # agentsh policy: command/network/file/env rules
 ├── example.py               # Detect section + 30+ test grid (the "main" demo)
@@ -53,7 +53,7 @@ Single Python script using `from tensorlake import Image`. Chain (in this order)
 
 1. `Image(name="agentsh-sandbox", base_image="ubuntu-systemd")`
 2. `.run("apt-get update && apt-get install -y --no-install-recommends ca-certificates curl bash git libseccomp2 fuse3 python3 && rm -rf /var/lib/apt/lists/*")`
-3. `.run('curl -fsSL -L "https://github.com/canyonroad/agentsh/releases/download/v0.18.0/agentsh_0.18.0_linux_amd64.deb" -o /tmp/agentsh.deb && dpkg -i /tmp/agentsh.deb && rm -f /tmp/agentsh.deb')`
+3. `.run('curl -fsSL -L "https://github.com/canyonroad/agentsh/releases/download/v0.19.0/agentsh_0.19.0_linux_amd64.deb" -o /tmp/agentsh.deb && dpkg -i /tmp/agentsh.deb && rm -f /tmp/agentsh.deb')`
 4. `.run("mkdir -p /etc/agentsh/policies /var/lib/agentsh/quarantine /var/lib/agentsh/sessions /var/log/agentsh && chmod 755 /etc/agentsh /etc/agentsh/policies /var/lib/agentsh /var/lib/agentsh/quarantine /var/lib/agentsh/sessions /var/log/agentsh")`
 5. `.copy("default.yaml", "/etc/agentsh/policies/default.yaml")`
 6. `.copy("config.yaml", "/etc/agentsh/config.yaml")`
@@ -61,7 +61,7 @@ Single Python script using `from tensorlake import Image`. Chain (in this order)
 8. `.run("agentsh shim install-shell --root / --shim /usr/bin/agentsh-shell-shim --bash --i-understand-this-modifies-the-host")` — **must be the last `RUN` step**; everything after this would be intercepted by agentsh.
 9. `.env("AGENTSH_SERVER", "http://127.0.0.1:18080")`
 10. `.env("AGENTSH_SHIM_FORCE", "1")` — ensures the shim routes through agentsh even without a TTY (Tensorlake exec'd commands have no TTY).
-11. `image.build(registered_name="agentsh-sandbox-v0_18_0", cpus=2.0, memory_mb=2048, disk_mb=10240)`
+11. `image.build(registered_name="agentsh-sandbox-v0_19_0", cpus=2.0, memory_mb=2048, disk_mb=10240)`
 
 Idempotency: if the registered image already exists, the script prints the existing ID and exits 0. (Tensorlake names must be unique within a project.)
 
@@ -82,7 +82,7 @@ Direct port from `daytona-test/default.yaml`. Workspace path adjusted from `/hom
 
 Mirrors `daytona-test/example.py` structure. Sections in order:
 
-1. **Setup** — `SandboxClient.for_cloud(api_key=os.environ["TENSORLAKE_API_KEY"])`, `Sandbox.create(image="agentsh-sandbox-v0_18_0", cpus=2.0, memory_mb=2048, timeout_secs=600)`. Retry loop (up to 50s) until `sandbox.run("echo", ["ready"])` returns exit 0, accounting for systemd + agentsh service startup time.
+1. **Setup** — `SandboxClient.for_cloud(api_key=os.environ["TENSORLAKE_API_KEY"])`, `Sandbox.create(image="agentsh-sandbox-v0_19_0", cpus=2.0, memory_mb=2048, timeout_secs=600)`. Retry loop (up to 50s) until `sandbox.run("echo", ["ready"])` returns exit 0, accounting for systemd + agentsh service startup time.
 2. **Discovery** *(new vs. daytona)* — `sandbox.run("/usr/bin/agentsh", ["detect"])`. Print verbatim. This is the data backing the README's Protection Score table.
 3. **Allowed operations** — whoami, id, pwd, ls, agentsh --version, HTTPS_PROXY check.
 4. **Diagnostics** — FUSE mount check, BASH_ENV active, kill builtin disabled, agentsh detect head.
@@ -100,7 +100,7 @@ Test helper signature: `test(description: str, command: str) -> int` that runs `
 
 Demonstrates Tensorlake's signature feature with policy continuity:
 
-1. Boot sandbox A from `agentsh-sandbox-v0_18_0`. Wait for ready.
+1. Boot sandbox A from `agentsh-sandbox-v0_19_0`. Wait for ready.
 2. Verify policy active: `sudo whoami` returns non-zero.
 3. Mutate state: `pip3 install --break-system-packages requests` and `echo "snapshot test" > /root/workspace/state.txt`.
 4. `client.snapshot_and_wait(sandbox_a.id)` → `snapshot_id`. Print snapshot ID.
@@ -133,7 +133,7 @@ Verbatim capture of `agentsh detect` from a freshly booted Tensorlake sandbox, w
 
 Section structure mirrors `daytona-test/README.md`:
 
-1. **Title + tagline** — "Runtime security governance for AI agents using agentsh v0.18.0 with Tensorlake sandboxes."
+1. **Title + tagline** — "Runtime security governance for AI agents using agentsh v0.19.0 with Tensorlake sandboxes."
 2. **"Why agentsh + Tensorlake"** — same nested-box ASCII diagram, with "Tensorlake Firecracker microVM (Isolation)" as the outer layer.
 3. **"What Tensorlake Provides | What agentsh Adds"** table — Tensorlake column adjusted to its actual properties (Firecracker isolation, snapshots, sub-second boot, hypervisor-level resource limits).
 4. **Quick Start** — `pip install -e .`, `tensorlake login`, `python build_image.py`, `python example.py`. Document `TENSORLAKE_API_KEY` and (optional) `ANTHROPIC_API_KEY`.

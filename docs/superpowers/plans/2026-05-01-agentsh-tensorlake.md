@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship the `agentsh-tensorlake` reference example: a Python repo that builds a custom Tensorlake sandbox image with [agentsh](https://github.com/canyonroad/agentsh) v0.18.0 baked in, and demonstrates policy enforcement, snapshot/restore continuity, and an Anthropic agent loop running through the policy layer.
+**Goal:** Ship the `agentsh-tensorlake` reference example: a Python repo that builds a custom Tensorlake sandbox image with [agentsh](https://github.com/canyonroad/agentsh) v0.19.0 baked in, and demonstrates policy enforcement, snapshot/restore continuity, and an Anthropic agent loop running through the policy layer.
 
 **Architecture:** Single-language (Python) repo. `build_image.py` uses `from tensorlake import Image` to register a custom image with agentsh installed and the shell shim wired up. Three demos (`example.py`, `demo_snapshot.py`, `demo_agent.py`) each create a sandbox from that image, exercise it, and tear down. Policy is split between `config.yaml` (server runtime config) and `default.yaml` (allow/deny rules). README's Protection Score table is sourced from `DETECT.md`, which is verbatim `agentsh detect` output captured during initial development.
 
-**Tech Stack:** Python 3.11+, `tensorlake` SDK (Python), `anthropic` SDK (for `demo_agent.py`), agentsh v0.18.0 (consumed as a Debian package).
+**Tech Stack:** Python 3.11+, `tensorlake` SDK (Python), `anthropic` SDK (for `demo_agent.py`), agentsh v0.19.0 (consumed as a Debian package).
 
 **Note on TDD:** This is an integration example, not a library. The "tests" are the assertions in `example.py`/`demo_snapshot.py`/`demo_agent.py` themselves. Each demo task ends with running the demo against a real Tensorlake account and checking the assertions hold. No separate pytest suite.
 
@@ -105,7 +105,7 @@ This is a port of `/home/eran/work/canyonroad/daytona-test/config.yaml` with two
 
 ```yaml
 # agentsh server configuration for Tensorlake sandbox
-# Updated for agentsh v0.18.0
+# Updated for agentsh v0.19.0
 # Policy-based security mode (relies on default.yaml for enforcement)
 
 server:
@@ -146,7 +146,7 @@ audit:
     max_age_days: 90
 
 # =============================================================================
-# SECURITY CONFIGURATION (v0.18.0)
+# SECURITY CONFIGURATION (v0.19.0)
 # =============================================================================
 
 sandbox:
@@ -387,8 +387,8 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_18_0"
-AGENTSH_VERSION = "0.18.0"
+IMAGE_NAME = "agentsh-sandbox-v0_19_0"
+AGENTSH_VERSION = "0.19.0"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
     f"v{AGENTSH_VERSION}/agentsh_{AGENTSH_VERSION}_linux_amd64.deb"
@@ -485,7 +485,7 @@ cd /home/eran/work/canyonroad/agentsh-tensorlake
 .venv/bin/python build_image.py
 ```
 
-Expected: ends with `OK: image 'agentsh-sandbox-v0_18_0' registered.` Exit code 0.
+Expected: ends with `OK: image 'agentsh-sandbox-v0_19_0' registered.` Exit code 0.
 
 If the build fails:
 - Image name already exists → fine, but adapt the script in Step 1 to detect this case via `Image.get(IMAGE_NAME)` (or whatever the SDK provides) and short-circuit. Tensorlake's SDK reference at https://docs.tensorlake.ai/sandboxes/sdk-reference is authoritative.
@@ -519,7 +519,7 @@ cd /home/eran/work/canyonroad/agentsh-tensorlake
 import os, time
 from tensorlake.sandbox import SandboxClient
 client = SandboxClient.for_cloud(api_key=os.environ['TENSORLAKE_API_KEY'])
-sb = client.create_and_connect(image='agentsh-sandbox-v0_18_0', cpus=2.0, memory_mb=2048, timeout_secs=600).__enter__()
+sb = client.create_and_connect(image='agentsh-sandbox-v0_19_0', cpus=2.0, memory_mb=2048, timeout_secs=600).__enter__()
 # Wait for agentsh server to be reachable
 for i in range(20):
     r = sb.run('sh', ['-lc', 'curl -s -o /dev/null -w %{http_code} http://127.0.0.1:18080/health'])
@@ -548,7 +548,7 @@ Wrap the captured output in a markdown file:
 ```markdown
 # agentsh detect: Tensorlake Capability Capture
 
-Captured: 2026-05-01 against `agentsh-sandbox-v0_18_0` on Tensorlake Cloud (default region).
+Captured: 2026-05-01 against `agentsh-sandbox-v0_19_0` on Tensorlake Cloud (default region).
 Refresh this file when the agentsh version or Tensorlake's microVM kernel changes.
 
 ## Detect output
@@ -601,7 +601,7 @@ We split this from the test grid (Task 7) so the engineer can verify boot works 
 """
 agentsh + Tensorlake Security Demo.
 
-This script boots a Tensorlake sandbox built from `agentsh-sandbox-v0_18_0`,
+This script boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_0`,
 verifies the agentsh server is healthy, prints the capability discovery
 report (`agentsh detect`), and runs a battery of policy-enforcement tests.
 
@@ -620,7 +620,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_18_0"
+IMAGE = "agentsh-sandbox-v0_19_0"
 HEALTH_TIMEOUT_SECS = 60
 TEST_TIMEOUT_SECS = 30
 
@@ -964,7 +964,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_18_0"
+IMAGE = "agentsh-sandbox-v0_19_0"
 
 
 def wait_health(sb, timeout: int = 60) -> None:
@@ -1124,7 +1124,7 @@ import time
 from anthropic import Anthropic
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_18_0"
+IMAGE = "agentsh-sandbox-v0_19_0"
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 MAX_TURNS = 5
 
@@ -1279,7 +1279,7 @@ Use this template, filling Protection Score values from `DETECT.md`:
 ````markdown
 # agentsh + Tensorlake
 
-Runtime security governance for AI agents using [agentsh](https://github.com/canyonroad/agentsh) v0.18.0 with [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandboxes.
+Runtime security governance for AI agents using [agentsh](https://github.com/canyonroad/agentsh) v0.19.0 with [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandboxes.
 
 ## Why agentsh + Tensorlake?
 
@@ -1403,7 +1403,7 @@ agentsh-tensorlake/
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
-├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_18_0
+├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_19_0
 ├── config.yaml           # agentsh server runtime config
 ├── default.yaml          # agentsh policy rules
 ├── example.py            # 30+ security tests + capability discovery
@@ -1431,7 +1431,7 @@ agentsh-tensorlake/
 
 ## Protection Score
 
-agentsh v0.18.0 inside a Tensorlake Firecracker microVM scores **<X>/100**. Run `agentsh detect` inside any sandbox to see this breakdown — full output is committed in [`DETECT.md`](./DETECT.md).
+agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **<X>/100**. Run `agentsh detect` inside any sandbox to see this breakdown — full output is committed in [`DETECT.md`](./DETECT.md).
 
 | Category | Score | Backend | What it does |
 |----------|-------|---------|--------------|
@@ -1566,6 +1566,6 @@ Done.
 
 No spec section is uncovered.
 
-**Type/name consistency:** `IMAGE_NAME = "agentsh-sandbox-v0_18_0"` is used identically in `build_image.py`, `example.py`, `demo_snapshot.py`, and `demo_agent.py`. Health-check function `wait_for_agentsh` (example.py) and `wait_health` (demos) differ in name — acceptable since each script is standalone, no shared module.
+**Type/name consistency:** `IMAGE_NAME = "agentsh-sandbox-v0_19_0"` is used identically in `build_image.py`, `example.py`, `demo_snapshot.py`, and `demo_agent.py`. Health-check function `wait_for_agentsh` (example.py) and `wait_health` (demos) differ in name — acceptable since each script is standalone, no shared module.
 
 **Placeholder scan:** README explicitly contains `<X>` placeholders that Task 10 Step 2 fills from `DETECT.md`, and Task 10 Step 3 verifies they're gone. No other placeholders.
