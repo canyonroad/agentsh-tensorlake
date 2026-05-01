@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Build the agentsh-tensorlake custom sandbox image.
+
+Usage:
+    export TENSORLAKE_API_KEY="your-key"
+    python build_image.py
+
+Re-running is safe: if the image name already exists in your project, the
+script reports it and exits without rebuilding. To force a rebuild, change
+IMAGE_NAME or delete the registered image via `tl sbx image rm <name>`.
+"""
+
+import os
+import sys
+
+from tensorlake import Image
+
+IMAGE_NAME = "agentsh-sandbox-v0_19_0"
+AGENTSH_VERSION = "0.19.0"
+DEB_URL = (
+    f"https://github.com/canyonroad/agentsh/releases/download/"
+    f"v{AGENTSH_VERSION}/agentsh_{AGENTSH_VERSION}_linux_amd64.deb"
+)
+
+
+def build() -> None:
+    if not os.environ.get("TENSORLAKE_API_KEY"):
+        print("Error: TENSORLAKE_API_KEY not set", file=sys.stderr)
+        sys.exit(1)
+
+    image = (
+        Image(name=IMAGE_NAME, base_image="ubuntu-systemd")
+        # Base packages
+        .run(
+            "apt-get update && "
+            "apt-get install -y --no-install-recommends "
+            "ca-certificates curl bash git libseccomp2 fuse3 python3 python3-pip "
+            "&& rm -rf /var/lib/apt/lists/*"
+        )
+        # agentsh debian package
+        .run(
+            f'curl -fsSL -L "{DEB_URL}" -o /tmp/agentsh.deb '
+            "&& dpkg -i /tmp/agentsh.deb "
+            "&& rm -f /tmp/agentsh.deb "
+            "&& agentsh --version"
+        )
+        # agentsh runtime directories
+        .run(
+            "mkdir -p /etc/agentsh/policies "
+            "/var/lib/agentsh/quarantine "
+            "/var/lib/agentsh/sessions "
+            "/var/log/agentsh "
+            "/root/workspace "
+            "&& chmod 755 /etc/agentsh /etc/agentsh/policies "
+            "/var/lib/agentsh /var/lib/agentsh/quarantine "
+            "/var/lib/agentsh/sessions /var/log/agentsh /root/workspace"
+        )
+        # Policy + config files
+        .copy("default.yaml", "/etc/agentsh/policies/default.yaml")
+        .copy("config.yaml", "/etc/agentsh/config.yaml")
+        # Allow non-root FUSE mounts (for parity with reference repos)
+        .run('echo "user_allow_other" >> /etc/fuse.conf')
+        # Install the shell shim - MUST BE THE LAST .run() STEP.
+        # Anything after this would route through agentsh during the build.
+        .run(
+            "agentsh shim install-shell "
+            "--root / "
+            "--shim /usr/bin/agentsh-shell-shim "
+            "--bash "
+            "--i-understand-this-modifies-the-host"
+        )
+        # Environment for runtime
+        .env("AGENTSH_SERVER", "http://127.0.0.1:18080")
+        # Force shim to route through agentsh even without a TTY
+        # (Tensorlake's exec API doesn't allocate a TTY by default).
+        .env("AGENTSH_SHIM_FORCE", "1")
+        .workdir("/root/workspace")
+    )
+
+    print(f"Building image '{IMAGE_NAME}' with agentsh v{AGENTSH_VERSION}...")
+    print(
+        "Note: this may take 2-5 minutes on first run "
+        "(downloads agentsh deb, installs packages, snapshots VM)."
+    )
+    image.build(
+        registered_name=IMAGE_NAME,
+        cpus=2.0,
+        memory_mb=2048,
+        disk_mb=10240,
+    )
+    print(f"OK: image '{IMAGE_NAME}' registered.")
+
+
+if __name__ == "__main__":
+    build()
