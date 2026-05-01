@@ -399,9 +399,10 @@ Usage:
     export TENSORLAKE_API_KEY="your-key"
     python build_image.py
 
-Re-running is safe: if the image name already exists in your project, the
-script reports it and exits without rebuilding. To force a rebuild, change
-IMAGE_NAME or delete the registered image via `tl sbx image rm <name>`.
+Re-running rebuilds the image and attempts to re-register the same name;
+Tensorlake names must be unique within a project, so a second run may fail
+with a conflict from the server. To force a clean rebuild, change IMAGE_NAME
+in this file or delete the registered image via `tl sbx image rm <name>`.
 """
 
 import os
@@ -465,8 +466,8 @@ def build() -> None:
         )
         # Environment for runtime
         .env("AGENTSH_SERVER", "http://127.0.0.1:18080")
-        # Force shim to route through agentsh even without a TTY
-        # (Tensorlake's exec API doesn't allocate a TTY by default).
+        # Force shim to route through agentsh regardless of TTY state.
+        # Tensorlake's exec API may not allocate a TTY for short commands.
         .env("AGENTSH_SHIM_FORCE", "1")
         .workdir("/root/workspace")
     )
@@ -476,13 +477,15 @@ def build() -> None:
         "Note: this may take 2-5 minutes on first run "
         "(downloads agentsh deb, installs packages, snapshots VM)."
     )
-    image.build(
+    response = image.build(
         registered_name=IMAGE_NAME,
         cpus=2.0,
         memory_mb=2048,
         disk_mb=10240,
     )
-    print(f"OK: image '{IMAGE_NAME}' registered.")
+    image_id = response.get("id") if isinstance(response, dict) else None
+    suffix = f" (id={image_id})" if image_id else ""
+    print(f"OK: image '{IMAGE_NAME}' registered{suffix}.")
 
 
 if __name__ == "__main__":

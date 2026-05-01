@@ -63,7 +63,7 @@ Single Python script using `from tensorlake import Image`. Chain (in this order)
 10. `.env("AGENTSH_SHIM_FORCE", "1")` — ensures the shim routes through agentsh even without a TTY (Tensorlake exec'd commands have no TTY).
 11. `image.build(registered_name="agentsh-sandbox-v0_19_0", cpus=2.0, memory_mb=2048, disk_mb=10240)`
 
-Idempotency: if the registered image already exists, the script prints the existing ID and exits 0. (Tensorlake names must be unique within a project.)
+Idempotency: NOT implemented in v1. The Tensorlake Python SDK exposes no `Image.exists(name)` helper, and `image.build()` doesn't short-circuit on duplicate names. To re-register, change `IMAGE_NAME` or delete via `tl sbx image rm <name>`. (Tensorlake names must be unique within a project.)
 
 ### `config.yaml` — agentsh server config
 
