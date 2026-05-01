@@ -91,6 +91,25 @@ sandbox:
       allow_connect_tcp: true
       allow_bind_tcp: true
 
+  # Ptrace - kernel-level network syscall interception (connect, bind, sendto).
+  # Tensorlake's Firecracker microVM grants the privileges agentsh needs to
+  # attach ptrace to its tracees, so this is enabled by default. If
+  # `agentsh detect` reports ptrace unavailable, set enabled: false.
+  # File/signal tracing disabled: Landlock + FUSE handle file protection.
+  ptrace:
+    enabled: true
+    attach_mode: "children"
+    trace:
+      execve: true
+      file: false
+      network: true
+      signal: false
+    performance:
+      seccomp_prefilter: true
+      max_tracees: 500
+      max_hold_ms: 5000
+    on_attach_failure: "fail_closed"
+
   # Operator-controlled environment variable injection
   env_inject:
     AGENTSH_SERVER: "http://127.0.0.1:18080"
