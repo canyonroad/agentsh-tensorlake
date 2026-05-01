@@ -68,19 +68,21 @@ def main() -> None:
 
     # ----- Sandbox A: mutate state, take snapshot -----
     print("\n[A1] Booting sandbox A from base image...")
-    ctx_a = client.create_and_connect(image=IMAGE, cpus=2.0, memory_mb=2048, timeout_secs=600)
-    sb_a = ctx_a.__enter__()
     snapshot_id = None
-    try:
-        print(f"     ID: {sb_a.id}")
+    sb_a_id = None
+    with client.create_and_connect(image=IMAGE, cpus=2.0, memory_mb=2048, timeout_secs=600) as sb_a:
+        sb_a_id = sb_a.id
+        print(f"     ID: {sb_a_id}")
         wait_health(sb_a)
 
         print("[A2] Verifying policy is active...")
         assert_blocked(sb_a, "sudo whoami pre-snapshot", "sudo whoami 2>&1")
 
         print("[A3] Mutating state: install requests, write file...")
-        sb_a.run("sh", ["-lc",
+        r = sb_a.run("sh", ["-lc",
             "pip3 install --break-system-packages --quiet requests"], timeout_secs=120)
+        if r.exit_code != 0:
+            raise RuntimeError(f"pip install failed: exit={r.exit_code} stderr={(r.stderr or '')[:200]}")
         sb_a.run("sh", ["-lc",
             "echo 'snapshot test' > /root/workspace/state.txt"])
 
@@ -88,9 +90,7 @@ def main() -> None:
         snap = client.snapshot_and_wait(sb_a.id)
         snapshot_id = snap.snapshot_id
         print(f"     snapshot_id: {snapshot_id}")
-    finally:
-        ctx_a.__exit__(None, None, None)
-        print(f"[A5] Sandbox A {sb_a.id} terminated.")
+    print(f"[A5] Sandbox A {sb_a_id} terminated.")
 
     if not snapshot_id:
         print("Snapshot was not created; aborting.", file=sys.stderr)
@@ -98,10 +98,10 @@ def main() -> None:
 
     # ----- Sandbox B: boot from snapshot, verify state + policy -----
     print(f"\n[B1] Booting sandbox B from snapshot {snapshot_id}...")
-    ctx_b = client.create_and_connect(snapshot_id=snapshot_id, cpus=2.0, memory_mb=2048, timeout_secs=600)
-    sb_b = ctx_b.__enter__()
-    try:
-        print(f"     ID: {sb_b.id}")
+    sb_b_id = None
+    with client.create_and_connect(snapshot_id=snapshot_id, cpus=2.0, memory_mb=2048, timeout_secs=600) as sb_b:
+        sb_b_id = sb_b.id
+        print(f"     ID: {sb_b_id}")
         wait_health(sb_b)
 
         print("[B2] State verification...")
@@ -115,13 +115,12 @@ def main() -> None:
                        "sudo whoami 2>&1")
         assert_blocked(sb_b, "write /etc post-snapshot",
                        "echo x > /etc/snapshot_evil 2>&1")
-        assert_blocked(sb_b, "curl evil.com post-snapshot",
-                       "curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 https://evil.com 2>&1 | grep -qE '^(000|400)$' && exit 7")
+        assert_eq(sb_b, "curl evil.com post-snapshot",
+                  "curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 https://evil.com 2>&1",
+                  "400")
 
         print("\nOK: agentsh policy survives Tensorlake snapshot/restore.")
-    finally:
-        ctx_b.__exit__(None, None, None)
-        print(f"[B4] Sandbox B {sb_b.id} terminated.")
+    print(f"[B4] Sandbox B {sb_b_id} terminated.")
 
 
 if __name__ == "__main__":
