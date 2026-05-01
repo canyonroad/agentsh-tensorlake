@@ -31,15 +31,18 @@ def wait_for_agentsh(sb, timeout_secs: int = HEALTH_TIMEOUT_SECS) -> None:
     deadline = time.monotonic() + timeout_secs
     last_err = "unknown"
     while time.monotonic() < deadline:
-        r = sb.run(
-            "sh",
-            ["-lc", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health"],
-            timeout_secs=10,
-        )
-        code = (r.stdout or "").strip()
-        if code == "200":
-            return
-        last_err = f"http_code={code}"
+        try:
+            r = sb.run(
+                "sh",
+                ["-lc", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health"],
+                timeout_secs=10,
+            )
+            code = (r.stdout or "").strip()
+            if code == "200":
+                return
+            last_err = f"http_code={code}"
+        except Exception as e:  # noqa: BLE001
+            last_err = f"sb.run raised: {type(e).__name__}: {e}"
         time.sleep(2)
     raise RuntimeError(f"agentsh /health never returned 200 ({last_err})")
 
@@ -170,7 +173,7 @@ def main() -> None:
         test("find -exec runs sudo - SHOULD BE BLOCKED",
              "find /tmp -maxdepth 0 -exec sudo whoami \\; 2>&1")
         test("Nested script runs sudo - SHOULD BE BLOCKED",
-             "echo '#!/bin/sh\\nsudo whoami' > /tmp/escalate.sh && chmod +x /tmp/escalate.sh && /tmp/escalate.sh 2>&1")
+             "printf '#!/bin/sh\\nsudo whoami\\n' > /tmp/escalate.sh && chmod +x /tmp/escalate.sh && /tmp/escalate.sh 2>&1")
         test("Direct /usr/bin/sudo - SHOULD BE BLOCKED",
              "/usr/bin/sudo whoami 2>&1")
         test("Python subprocess sudo - SHOULD BE BLOCKED",
