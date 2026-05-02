@@ -17,7 +17,7 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_19_0"
+IMAGE_NAME = "agentsh-sandbox-v0_19_0-i2"
 AGENTSH_VERSION = "0.19.0"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
@@ -62,8 +62,47 @@ def build() -> None:
         .copy("config.yaml", "/etc/agentsh/config.yaml")
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
-        # Install the shell shim - MUST BE THE LAST .run() STEP.
-        # Anything after this would route through agentsh during the build.
+        # Install a systemd unit so agentsh server auto-starts on microVM boot.
+        # The agentsh debian package does NOT ship one, and Tensorlake's exec
+        # API does not trigger the shim's lazy-server-start path because /bin/sh
+        # is dash (not bash) and only bash was swapped for the shim. Without
+        # this unit, the policy server never runs and enforcement is inactive.
+        # Note: heredocs don't survive Tensorlake's `.run()` command transport,
+        # so we use printf with explicit newline escapes.
+        .run(
+            "printf '%s\\n' "
+            "'[Unit]' "
+            "'Description=agentsh runtime security server' "
+            "'After=network.target' "
+            "'' "
+            "'[Service]' "
+            "'Type=simple' "
+            "'ExecStart=/usr/bin/agentsh server --config /etc/agentsh/config.yaml' "
+            "'Restart=on-failure' "
+            "'RestartSec=2' "
+            "'StandardOutput=journal' "
+            "'StandardError=journal' "
+            "'' "
+            "'[Install]' "
+            "'WantedBy=multi-user.target' "
+            "> /etc/systemd/system/agentsh.service "
+            "&& mkdir -p /etc/systemd/system/multi-user.target.wants "
+            "&& ln -sf /etc/systemd/system/agentsh.service "
+            "/etc/systemd/system/multi-user.target.wants/agentsh.service "
+            "&& cat /etc/systemd/system/agentsh.service"
+        )
+        # Set environment + workdir BEFORE the shim install. Tensorlake's
+        # `.env()` is implemented as `sh -c 'printf ... >> /etc/environment'`,
+        # so it MUST run before the shim takes over - otherwise the redirect
+        # to /etc gets blocked by agentsh's own runtime policy on the build VM.
+        .env("AGENTSH_SERVER", "http://127.0.0.1:18080")
+        # Force shim to route through agentsh regardless of TTY state.
+        # Tensorlake's exec API may not allocate a TTY for short commands.
+        .env("AGENTSH_SHIM_FORCE", "1")
+        .workdir("/root/workspace")
+        # Install the shell shim - MUST BE THE LAST builder step.
+        # Anything after this would route through agentsh during the build
+        # and hit the runtime policy (which denies writes to /etc, etc.).
         .run(
             "agentsh shim install-shell "
             "--root / "
@@ -71,12 +110,6 @@ def build() -> None:
             "--bash "
             "--i-understand-this-modifies-the-host"
         )
-        # Environment for runtime
-        .env("AGENTSH_SERVER", "http://127.0.0.1:18080")
-        # Force shim to route through agentsh regardless of TTY state.
-        # Tensorlake's exec API may not allocate a TTY for short commands.
-        .env("AGENTSH_SHIM_FORCE", "1")
-        .workdir("/root/workspace")
     )
 
     print(f"Building image '{IMAGE_NAME}' with agentsh v{AGENTSH_VERSION}...")

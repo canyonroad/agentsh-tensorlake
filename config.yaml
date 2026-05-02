@@ -76,6 +76,12 @@ sandbox:
       mode: "soft_delete"
       trash_path: "/root/.agentsh_trash"
 
+  # Unix socket wrapper - disabled because ptrace with network tracing
+  # requires this off (otherwise: "sandbox.ptrace with unix_sockets requires
+  # execve-only tracing"). Matches e2b-agentsh's config.
+  unix_sockets:
+    enabled: false
+
   # Landlock filesystem enforcement - restrict binary execution paths
   landlock:
     enabled: true
