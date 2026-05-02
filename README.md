@@ -157,19 +157,34 @@ agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **85/100** on `ag
 
 | Category | Score | Backend | What it does |
 |----------|-------|---------|--------------|
-| **File Protection** | 25/25 | landlock (active) + fuse + seccomp-notify | VFS-level file interception, kernel path restrictions, soft-delete quarantine |
-| **Command Control** | 25/25 | seccomp-execve (active) + ptrace | Every `execve` syscall intercepted at the kernel level |
-| **Network** | 20/20 | eBPF `cgroup_sock_addr` (active) + landlock-network | Kernel-level connect/bind filtering on all outbound traffic |
-| **Resource Limits** | 15/15 | cgroups v2 via delegated `agentsh.slice` | CPU/memory/process limits enforced per-session |
-| **Isolation** | 0/15 | none — host PID namespace, full 41/41 capabilities | (gap; see "For Tensorlake Engineers" below) |
+| **File Protection** | 25/25 | landlock (active) + fuse + seccomp-notify | Available; not yet enforced for Tensorlake-spawned commands. See "Runtime enforcement" below. |
+| **Command Control** | 25/25 | seccomp-execve (active) + ptrace | Active via the agentsh shell shim. sudo/su/kill/etc. are blocked. |
+| **Network** | 20/20 | eBPF `cgroup_sock_addr` (active) + landlock-network | Active via the agentsh DNS proxy. evil.com is blocked, allowlisted domains pass. |
+| **Resource Limits** | 15/15 | cgroups v2 via delegated `agentsh.slice` | CPU/memory/process limits enforced per-session. |
+| **Isolation** | 0/15 | none — host PID namespace, full 41/41 capabilities | Gap; see "For Tensorlake Engineers" below. |
 
-Compared to the [agentsh-daytona](https://github.com/canyonroad/agentsh-daytona) reference (85/100), Tensorlake closes Daytona's cgroups gap (Tensorlake delegates a writable cgroup slice; Daytona's container runtime did not) but introduces a new isolation gap (Tensorlake runs sandbox processes in the host PID namespace with full capabilities; Daytona's container runtime did not).
+## Runtime enforcement: what works, what doesn't
 
-### Runtime enforcement caveats
+The 85/100 score reports what agentsh's `detect` finds *available* in the kernel — it does not by itself mean every command run via `sandbox.run(...)` is policed. As wired up in this repo:
 
-> **Important:** The 85/100 score reflects what agentsh's `detect` reports as *available* — it does not yet mean every command run via `sandbox.run(...)` is policed. As of agentsh v0.19.0, two integration issues prevent end-to-end runtime enforcement of arbitrary `sb.run(...)` calls inside this image. **The demos in this repo write the right policy and prove the security backends are present, but the active interception path between Tensorlake's exec API and the agentsh shim is not yet wired up end-to-end.** See [`DETECT.md`](./DETECT.md) for the full writeup. Tracking with the agentsh maintainers.
+| Layer | Enforced? | Note |
+|-------|-----------|------|
+| Command policy (`sudo`, `su`, `kill`, `nc`, `ssh`, …) | ✅ Yes | shellc-derive in the shim parses simple non-opaque scripts and matches the inner binary against `default.yaml`. |
+| Network policy (allowed/denied domains) | ✅ Yes | agentsh's DNS proxy and eBPF cgroup_sock_addr filter outbound traffic. |
+| File path policy (deny reads/writes by path) | ❌ No | Landlock + FUSE filters are loaded only on the agentsh server's process tree. Tensorlake's exec API spawns commands as siblings of the agentsh server, so file syscalls aren't intercepted. `cat /etc/shadow` succeeds. |
+| Soft-delete trash on `rm` | ❌ No | Same root cause as file policy. |
 
-### For Tensorlake Engineers
+This is **not specific to Tensorlake** — it's how agentsh v0.19.0's runtime model works: the agent is meant to be a child of agentsh (e.g., spawned via `agentsh exec`). When the agent (or in our case Tensorlake's exec API) launches commands directly, only the shim's command-level policy applies. The detect output and the run logs in this repo are honest about this gap so it can be closed upstream. Full architectural writeup in [`DETECT.md`](./DETECT.md).
+
+## How the demos invoke commands
+
+Two practical constraints in agentsh v0.19.0 shape how every `sb.run(...)` call must look:
+
+1. **Pass `env=AGENTSH_ENV` on every call.** Tensorlake's exec API does not source `/etc/environment`, so the shim's `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash and policy is not enforced. The demos define a module-level `AGENTSH_ENV = {…}` and pass it on every `sb.run(...)`.
+2. **Use simple non-opaque commands.** `shellc-opaque-script` (a built-in agentsh rule) denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells, variable expansion, globs, or `https://` URLs (a known agentsh bug — see `DETECT.md`). The demos use simple positional commands and rely on `sb.write_file(...)` for any file setup that needs a redirect.
+3. **`Sandbox.run` parameter is `timeout=`, not `timeout_secs=`.** Mixing them silently disables the per-command timeout.
+
+## For Tensorlake Engineers
 
 The 0/15 isolation score is the only gap on the runtime detection side. The following sandbox runtime changes would close it:
 

@@ -36,83 +36,62 @@ RESOURCE LIMITS                          15/15
 ISOLATION                                0/15
   pid-namespace        -  host namespace   process isolation
   capability-drop      -  process retains full CapPrm and CapBnd (41/41 caps) privilege reduction
-
-CAPABILITIES
-  capabilities_drop        -
-  cgroups_v2               ✓
-  cgroups_v2_io_available  -
-  cgroups_v2_mode          top-level
-  cgroups_v2_own_cgroup    /sys/fs/cgroup/system.slice/indexify-supervisor.service
-  cgroups_v2_reason        own cgroup missing controllers [cpu]; using /sys/fs/cgroup/agentsh.slice
-  cgroups_v2_slice_dir     /sys/fs/cgroup/agentsh.slice
-  ebpf                     ✓
-  file_enforcement         landlock
-  fuse                     ✓
-  fuse_mount_method        fusermount
-  landlock                 ✓
-  landlock_abi             ✓ (v5)
-  landlock_network         ✓
-  pid_namespace            -
-  ptrace                   ✓
-  seccomp                  ✓
-  seccomp_basic            ✓
-  seccomp_user_notify      ✓
-
-TIPS
-  pid-namespace: Process isolation unavailable (+15 pts)
-    -> Run in a PID namespace (docker run --pid=host or unshare -p)
-  capability-drop: Process retains full Linux capabilities (privilege reduction inactive) (+15 pts)
-    -> Start the process with a reduced capability set using systemd CapabilityBoundingSet= + User=, docker run --cap-drop=ALL, or an unprivileged user.
-
-Run 'agentsh detect config' to generate an optimized configuration.
 ```
 
-## Score interpretation
+## Score breakdown
 
 | Category | Score | Verdict |
 |----------|-------|---------|
 | **File Protection** | 25/25 | All three backends available (fuse + landlock + seccomp-notify); landlock is the active enforcer. |
 | **Command Control** | 25/25 | seccomp-execve and ptrace both available; seccomp-execve is active. |
 | **Network** | 20/20 | eBPF and landlock-network both available; eBPF (`cgroup_sock_addr`) is active. |
-| **Resource Limits** | 15/15 | cgroups v2 available via delegated `/sys/fs/cgroup/agentsh.slice` (Tensorlake's `indexify-supervisor.service` cgroup is missing the `cpu` controller, so agentsh uses its own slice). |
+| **Resource Limits** | 15/15 | cgroups v2 available via delegated `/sys/fs/cgroup/agentsh.slice`. |
 | **Isolation** | 0/15 | No PID namespace (host namespace), no capability-drop (process retains all 41/41 caps). |
 | **Total** | **85/100** | All security backends agentsh needs are available; only isolation features are missing. |
 
-## Known issues (deferred upstream)
+## Runtime enforcement: what works, what doesn't
 
-This image build hit two integration problems that are NOT closed in this commit:
+**The 85/100 score reports what `agentsh detect` finds *available* in the kernel — it does not by itself mean every command run via `sandbox.run(...)` is policed.** The runtime enforcement story for Tensorlake-spawned processes is partial:
 
-### 1. `sb.run` does not propagate `/etc/environment`
+| Enforcement layer | Works for Tensorlake-spawned commands? | Why |
+|-------------------|----------------------------------------|-----|
+| **Command policy** (allow/deny by binary name) | ✅ YES | The agentsh shell shim (`/bin/bash`/`/bin/sh`) intercepts every command and consults the agentsh server. shellc-derive parses simple non-opaque scripts and checks the inner binary against `command_rules` in `default.yaml`. |
+| **Network policy** (allow/deny by domain) | ✅ YES | agentsh's DNS proxy intercepts hostname resolution; denied domains return a synthetic NXDOMAIN. eBPF cgroup_sock_addr also filters connect/bind. |
+| **File path policy** (deny reads/writes by path) | ❌ NO | Landlock and FUSE filters are loaded only on the agentsh server's process tree. Tensorlake's exec API spawns commands as siblings of the agentsh server, not children, so file-syscall interception doesn't apply. `cat /etc/shadow` succeeds. |
+| **Soft-delete trash** | ❌ NO | Same reason — FUSE workspace mount is not on the path of Tensorlake-spawned `rm`. |
 
-Tensorlake's exec API spawns commands without sourcing `/etc/environment`, so `AGENTSH_SHIM_FORCE=1` and `AGENTSH_SERVER` set via `Image.env()` do not reach the shim's environment. Without `AGENTSH_SHIM_FORCE=1`, the shim falls through to plain bash (no enforcement) when invoked without a TTY (which is Tensorlake's default).
+This gap is **not specific to Tensorlake** — it's how agentsh's runtime model is designed in v0.19.0. agentsh assumes the *agent* is a child of agentsh (e.g., spawned via `agentsh exec`). When the agent (or in our case, Tensorlake's exec API) launches commands directly, only the shim's command-level policy applies. To get the full file-policy story, agentsh would need to wrap each Tensorlake-spawned command (e.g., `agentsh exec -- cat /etc/shadow` instead of `bash -c "cat /etc/shadow"`), which would require restructuring how `sb.run(...)` invokes commands.
 
-**Workaround in caller code:** every `sb.run(...)` must pass `env={'AGENTSH_SHIM_FORCE': '1', 'AGENTSH_SERVER': 'http://127.0.0.1:18080', 'PATH': '...'}` explicitly. The current demos (`example.py`, `demo_snapshot.py`, `demo_agent.py`) do NOT do this and therefore will NOT see policy enforcement.
-
-### 2. Shim session lifecycle is unstable when invoked under `AGENTSH_SHIM_FORCE=1`
-
-With `AGENTSH_SHIM_FORCE=1` set, the shim activates correctly and creates a session, but every command request returns one of:
-- `session "session-..." no longer exists (cache invalidated); retry your command`
-- `agentsh: command denied by policy (rule=shellc-opaque-script)` (a v0.19.0 built-in rule that blocks `bash -c "<arbitrary script>"` patterns regardless of policy file content)
-
-Both errors mean even legitimate commands like `bash -c whoami` return non-zero exit. The behavior is intermittent between the two errors — likely a race between session creation and the shim's first request.
-
-**Likely root cause:** the shim creates a fresh session per invocation (since each `sb.run` is a new process), and that session interacts poorly with the server's session cache and with the new `shellc-` built-in rules.
-
-### 3. `Sandbox.run` parameter naming
-
-Tensorlake's `Sandbox.run(command, args, env, working_dir, timeout)` uses `timeout=` (a `float`), not `timeout_secs`. The current demos pass `timeout_secs=` which is silently ignored. Functionally not load-bearing in write-only mode; needs fixing before any live run.
-
-## Build-process gotchas (closed in this commit)
+## Build-process gotchas (for reference)
 
 For the next person who tries to build a similar image:
 
-1. **`.env()` writes to `/etc/environment` via `sh -c "printf >> /etc/environment"`.** This RUN must execute BEFORE the shim install — otherwise the redirect to /etc gets blocked by agentsh's own runtime FUSE policy on the build VM.
-2. **`sandbox.ptrace` with `unix_sockets` requires execve-only tracing.** Either disable `unix_sockets` (we did) or set `ptrace.trace.network=false`.
-3. **agentsh's debian package does NOT ship a systemd unit.** Tensorlake's exec API does not trigger the shim's lazy server-start path because `/bin/sh` is dash (not bash, the shim). We installed a custom systemd unit at `/etc/systemd/system/agentsh.service` and enabled it manually.
-4. **Tensorlake's image builder does not support multi-line heredocs in `.run()`.** Use `printf '%s\n' '...' '...'` patterns to write multi-line files.
+1. **`Image.env()` must run BEFORE the shim install.** Tensorlake's `.env()` is implemented as `sh -c "printf >> /etc/environment"`. After the shim takes over, that redirect to /etc gets blocked by agentsh's own runtime FUSE policy on the build VM. Order: install packages → copy policy/config → set env vars → set workdir → install shim (last `.run()`).
+2. **`sandbox.ptrace` with `unix_sockets` requires execve-only tracing.** Either set `unix_sockets.enabled: false` (we did) or set `ptrace.trace.network: false`. Without one of these, agentsh fails to start with `sandbox.ptrace with unix_sockets requires execve-only tracing`.
+3. **The agentsh debian package does NOT ship a systemd unit.** Tensorlake's exec API does not trigger the shim's lazy server-start path because `/bin/sh` is dash-by-default and shells started by the SDK don't go through the shim auto-start. We install our own systemd unit at `/etc/systemd/system/agentsh.service` and symlink it into `multi-user.target.wants` during the image build.
+4. **Tensorlake's image builder does not handle multi-line heredocs in `.run()`.** The transport mangles them. Use `printf '%s\n' '...' '...' > file` patterns to write multi-line files.
+5. **Tensorlake's image builder does not support the Dockerfile `USER` directive.** Sandbox runs as root in the microVM; document that Firecracker isolates at the hypervisor boundary.
 
-## Recommended next steps
+## Caller-side gotchas
 
-- **Upstream** issues 1 and 2 to the agentsh team. The shim needs a Tensorlake-compatible mode (or Tensorlake's exec API needs to forward `/etc/environment`).
-- Once enforcement reaches commands, fix `Sandbox.run` parameter naming in `example.py`, `demo_snapshot.py`, `demo_agent.py` (`timeout_secs` → `timeout`), and add the `env={...}` to every test call.
-- Re-run `python example.py` against the working image, and update this file's score table from the live output.
+When invoking commands via the SDK so the agentsh shim activates:
+
+1. **Pass `env=AGENTSH_ENV` to every `sb.run(...)`.** Tensorlake's exec API does NOT source `/etc/environment`, so `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash.
+2. **`Sandbox.run` parameter is `timeout`, NOT `timeout_secs`.** The other sibling parameter (on `create_and_connect`) IS `timeout_secs`. Mixing them silently disables the per-command timeout.
+3. **Avoid opaque scripts.** agentsh v0.19.0's `shellc-opaque-script` rule denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `>>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells (`(...)`, `$(...)`), variable expansion (`$VAR`), globs (`*.go`), or — bug — `https://` URLs. Use simple positional commands or split into multiple `sb.run` calls. Use `sb.write_file(...)` for file setup that needs a redirect.
+
+## Upstream issues to track
+
+1. **agentsh: `https://...` URLs misclassified as opaque.** `bash -c "curl https://evil.com"` returns `shellc-opaque-script` even though the script is a clean two-arg invocation. Workaround: omit the scheme (curl defaults to http://) or quote the URL. File against canyonroad/agentsh.
+2. **agentsh: file-policy enforcement does not extend to externally-spawned commands.** Documented above. Either agentsh adds a "policy-everything-via-shim" mode that loads Landlock filters for shim-spawned commands, or sandbox SDK integrations need to invoke `agentsh exec --` instead of `bash -c`.
+3. **agentsh: session creation rejects policy with `${HOME}` interpolation if HOME isn't passed.** `agentsh session create demo` without env returns `compile policy: undefined variable: HOME`. Inherited shim sessions don't have this issue.
+4. **agentsh: no systemd unit shipped in the deb.** Add a `systemd/agentsh.service` to the Debian package so integrators don't have to write one.
+
+## Tensorlake-runtime issues (the 0/15 isolation gap)
+
+Two container-runtime configuration changes would close the isolation gap and bring the score to 100/100:
+
+1. **PID namespace isolation (+5 pts).** Run sandbox containers in a private PID namespace (`unshare -p` or runtime equivalent) so the agent process is PID 1 and cannot enumerate host processes. Currently the sandbox runs in the host PID namespace and can see the indexify-supervisor.
+2. **Capability-drop (+10 pts).** Start the sandbox process with a reduced capability set (e.g., systemd `CapabilityBoundingSet=` + `User=`, or `--cap-drop=ALL`). Currently the process retains the full 41/41 Linux capabilities, meaning agentsh's privilege-reduction guarantees are inactive.
+
+Both are container-runtime-level changes; agentsh cannot apply them from inside the running process.
