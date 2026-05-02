@@ -153,22 +153,30 @@ agentsh-tensorlake/
 
 ## Protection Score
 
-> **TBD — fill from your own `agentsh detect` capture.**
->
-> The Protection Score table below has placeholder values. To fill it:
->
-> 1. Run `.venv/bin/python example.py` against your Tensorlake account. The first section is `CAPABILITY DISCOVERY (agentsh detect)` — copy the output verbatim into a new file `DETECT.md` at the repo root.
-> 2. For each backend agentsh reports as `available` / `unavailable`, fill the corresponding row of the table below with the score and a one-line description.
-> 3. If the total is < 100, add a "For Tensorlake Engineers" subsection listing the missing backends and what runtime change would close them (mirror the structure of the daytona-test reference repo).
-> 4. If the total is 100, replace this paragraph and the TBD note with: "Result: complete enforcement. Tensorlake's Firecracker microVM exposes every backend agentsh needs."
+agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **85/100** on `agentsh detect`. Every security backend agentsh needs (FUSE, Landlock, seccomp, ptrace, eBPF, cgroups v2) is available; only PID-namespace isolation and capability-drop are missing. Full output is committed in [`DETECT.md`](./DETECT.md).
 
 | Category | Score | Backend | What it does |
 |----------|-------|---------|--------------|
-| **File Protection** | TBD/25 | TBD | TBD |
-| **Command Control** | TBD/25 | TBD | TBD |
-| **Network** | TBD/20 | TBD | TBD |
-| **Isolation** | TBD/15 | TBD | TBD |
-| **Resource Limits** | TBD/15 | TBD | TBD |
+| **File Protection** | 25/25 | landlock (active) + fuse + seccomp-notify | VFS-level file interception, kernel path restrictions, soft-delete quarantine |
+| **Command Control** | 25/25 | seccomp-execve (active) + ptrace | Every `execve` syscall intercepted at the kernel level |
+| **Network** | 20/20 | eBPF `cgroup_sock_addr` (active) + landlock-network | Kernel-level connect/bind filtering on all outbound traffic |
+| **Resource Limits** | 15/15 | cgroups v2 via delegated `agentsh.slice` | CPU/memory/process limits enforced per-session |
+| **Isolation** | 0/15 | none — host PID namespace, full 41/41 capabilities | (gap; see "For Tensorlake Engineers" below) |
+
+Compared to the [agentsh-daytona](https://github.com/canyonroad/agentsh-daytona) reference (85/100), Tensorlake closes Daytona's cgroups gap (Tensorlake delegates a writable cgroup slice; Daytona's container runtime did not) but introduces a new isolation gap (Tensorlake runs sandbox processes in the host PID namespace with full capabilities; Daytona's container runtime did not).
+
+### Runtime enforcement caveats
+
+> **Important:** The 85/100 score reflects what agentsh's `detect` reports as *available* — it does not yet mean every command run via `sandbox.run(...)` is policed. As of agentsh v0.19.0, two integration issues prevent end-to-end runtime enforcement of arbitrary `sb.run(...)` calls inside this image. **The demos in this repo write the right policy and prove the security backends are present, but the active interception path between Tensorlake's exec API and the agentsh shim is not yet wired up end-to-end.** See [`DETECT.md`](./DETECT.md) for the full writeup. Tracking with the agentsh maintainers.
+
+### For Tensorlake Engineers
+
+The 0/15 isolation score is the only gap on the runtime detection side. The following sandbox runtime changes would close it:
+
+1. **PID namespace isolation (+5 pts).** Run sandbox containers in a private PID namespace (`unshare -p` or runtime equivalent) so the agent process is PID 1 and cannot enumerate host processes. Currently the sandbox runs in the host PID namespace and can see the indexify-supervisor.
+2. **Capability-drop (+10 pts).** Start the sandbox process with a reduced capability set (e.g., `systemd CapabilityBoundingSet=` + `User=`, or `--cap-drop=ALL`). Currently the process retains the full 41/41 Linux capabilities, meaning agentsh's privilege-reduction guarantees are inactive.
+
+Both are container-runtime configuration changes; agentsh cannot apply them from inside the running process.
 
 ## Snapshot demo
 
