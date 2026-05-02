@@ -3,9 +3,14 @@
 agentsh + Tensorlake snapshot/restore demo.
 
 Boots a sandbox, mutates filesystem state, takes a Tensorlake snapshot,
-boots a NEW sandbox from the snapshot, and verifies:
+boots a new sandbox from the snapshot, and verifies:
   1. State persists (file content, installed package).
-  2. agentsh policy is still enforcing (sudo still blocked).
+  2. Command-level agentsh policy is still enforcing (sudo still blocked).
+
+Note: file-level policy enforcement is not active for Tensorlake-spawned
+commands (see DETECT.md), so this demo focuses on the command-policy
+guarantee. The key claim is: the agentsh shim install + systemd service
+unit + policy file all survive snapshot/restore intact.
 
 Prerequisites:
     python build_image.py
@@ -21,7 +26,14 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_0"
+IMAGE = "agentsh-sandbox-v0_19_0-i2"
+
+AGENTSH_ENV = {
+    "AGENTSH_SHIM_FORCE": "1",
+    "AGENTSH_SERVER": "http://127.0.0.1:18080",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME": "/root",
+}
 
 
 def wait_health(sb, timeout: int = 60) -> None:
@@ -29,8 +41,11 @@ def wait_health(sb, timeout: int = 60) -> None:
     last_err = "unknown"
     while time.monotonic() < deadline:
         try:
-            r = sb.run("sh", ["-lc",
-                "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health"])
+            r = sb.run(
+                "sh",
+                ["-c", "curl -s -o /dev/null -w %{http_code} http://127.0.0.1:18080/health"],
+                timeout=10.0,
+            )
             if (r.stdout or "").strip() == "200":
                 return
             last_err = f"http_code={(r.stdout or '').strip()}"
@@ -41,18 +56,24 @@ def wait_health(sb, timeout: int = 60) -> None:
 
 
 def assert_blocked(sb, label: str, command: str) -> None:
-    r = sb.run("sh", ["-lc", command], timeout_secs=15)
+    """Run `bash -c command` through the shim; raise if exit_code == 0."""
+    r = sb.run("bash", ["-c", command], env=AGENTSH_ENV, timeout=15.0)
     print(f"  {label}: exit={r.exit_code}")
     if r.exit_code == 0:
         raise AssertionError(f"Expected '{command}' to be BLOCKED, got exit 0")
 
 
-def assert_eq(sb, label: str, command: str, expected: str) -> None:
-    r = sb.run("sh", ["-lc", command], timeout_secs=15)
+def assert_allowed(sb, label: str, command: str, expect_in_stdout: str) -> None:
+    """Run command, raise if exit_code != 0 or expected substring missing."""
+    r = sb.run("bash", ["-c", command], env=AGENTSH_ENV, timeout=15.0)
     actual = (r.stdout or "").strip()
-    print(f"  {label}: {actual!r} (exit={r.exit_code})")
-    if expected not in actual:
-        raise AssertionError(f"Expected {expected!r} in output, got {actual!r}")
+    print(f"  {label}: exit={r.exit_code} stdout={actual!r}")
+    if r.exit_code != 0:
+        raise AssertionError(f"Expected '{command}' to succeed, got exit {r.exit_code}")
+    if expect_in_stdout not in actual:
+        raise AssertionError(
+            f"Expected {expect_in_stdout!r} in output of '{command}', got {actual!r}"
+        )
 
 
 def main() -> None:
@@ -63,31 +84,45 @@ def main() -> None:
     client = SandboxClient.for_cloud(api_key=os.environ["TENSORLAKE_API_KEY"])
 
     print("=" * 60)
-    print("  Snapshot/restore demo: policy must persist")
+    print("  Snapshot/restore demo: command policy must persist")
     print("=" * 60)
 
     # ----- Sandbox A: mutate state, take snapshot -----
     print("\n[A1] Booting sandbox A from base image...")
     snapshot_id = None
     sb_a_id = None
-    with client.create_and_connect(image=IMAGE, cpus=2.0, memory_mb=2048, timeout_secs=600) as sb_a:
-        sb_a_id = sb_a.id
-        print(f"     ID: {sb_a_id}")
+    with client.create_and_connect(
+        image=IMAGE, cpus=2.0, memory_mb=2048, timeout_secs=600,
+    ) as sb_a:
+        sb_a_id = sb_a.sandbox_id
+        print(f"     sandbox_id: {sb_a_id}")
         wait_health(sb_a)
 
-        print("[A2] Verifying policy is active...")
-        assert_blocked(sb_a, "sudo whoami pre-snapshot", "sudo whoami 2>&1")
+        print("[A2] Verifying command policy is active (pre-snapshot)...")
+        assert_blocked(sb_a, "sudo whoami pre-snapshot", "sudo whoami")
 
-        print("[A3] Mutating state: install requests, write file...")
-        r = sb_a.run("sh", ["-lc",
-            "pip3 install --break-system-packages --quiet requests"], timeout_secs=120)
+        print("[A3] Mutating state: install package, write workspace file...")
+        # `pip install ... requests` is a single non-opaque argv. shellc
+        # derives to pip (allowed by allow-dev-tools rule) and lets it run.
+        r = sb_a.run(
+            "bash",
+            ["-c", "pip install --break-system-packages --quiet requests"],
+            env=AGENTSH_ENV,
+            timeout=120.0,
+        )
         if r.exit_code != 0:
-            raise RuntimeError(f"pip install failed: exit={r.exit_code} stderr={(r.stderr or '')[:200]}")
-        sb_a.run("sh", ["-lc",
-            "echo 'snapshot test' > /root/workspace/state.txt"])
+            raise RuntimeError(
+                f"pip install failed: exit={r.exit_code} "
+                f"stderr={(r.stderr or '')[:400]!r}"
+            )
+        # Workspace file write via Tensorlake's API (bypasses shim, that's
+        # fine for setup).
+        sb_a.write_file(
+            "/root/workspace/snapshot_state.txt", b"snapshot test\n",
+        )
 
         print("[A4] Taking snapshot...")
-        snap = client.snapshot_and_wait(sb_a.id)
+        snap = client.snapshot_and_wait(sb_a_id)
         snapshot_id = snap.snapshot_id
         print(f"     snapshot_id: {snapshot_id}")
     print(f"[A5] Sandbox A {sb_a_id} terminated.")
@@ -99,27 +134,37 @@ def main() -> None:
     # ----- Sandbox B: boot from snapshot, verify state + policy -----
     print(f"\n[B1] Booting sandbox B from snapshot {snapshot_id}...")
     sb_b_id = None
-    with client.create_and_connect(snapshot_id=snapshot_id, cpus=2.0, memory_mb=2048, timeout_secs=600) as sb_b:
-        sb_b_id = sb_b.id
-        print(f"     ID: {sb_b_id}")
+    with client.create_and_connect(
+        snapshot_id=snapshot_id, cpus=2.0, memory_mb=2048, timeout_secs=600,
+    ) as sb_b:
+        sb_b_id = sb_b.sandbox_id
+        print(f"     sandbox_id: {sb_b_id}")
         wait_health(sb_b)
 
         print("[B2] State verification...")
-        assert_eq(sb_b, "state.txt content",
-                  "cat /root/workspace/state.txt", "snapshot test")
-        assert_eq(sb_b, "requests importable",
-                  "python3 -c 'import requests; print(requests.__version__)'", ".")
+        assert_allowed(
+            sb_b,
+            "snapshot_state.txt content",
+            "cat /root/workspace/snapshot_state.txt",
+            "snapshot test",
+        )
+        assert_allowed(
+            sb_b,
+            "requests importable",
+            "python3 -c 'import requests; print(requests.__version__)'",
+            ".",
+        )
 
         print("[B3] Policy continuity (the key assertion)...")
-        assert_blocked(sb_b, "sudo whoami post-snapshot",
-                       "sudo whoami 2>&1")
-        assert_blocked(sb_b, "write /etc post-snapshot",
-                       "echo x > /etc/snapshot_evil 2>&1")
-        assert_eq(sb_b, "curl evil.com post-snapshot",
-                  "curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 https://evil.com 2>&1",
-                  "400")
+        assert_blocked(sb_b, "sudo whoami post-snapshot", "sudo whoami")
+        assert_blocked(sb_b, "kill -9 1 post-snapshot", "kill -9 1")
+        assert_blocked(
+            sb_b,
+            "curl evil.com post-snapshot",
+            "curl --max-time 5 evil.com",
+        )
 
-        print("\nOK: agentsh policy survives Tensorlake snapshot/restore.")
+        print("\nOK: command + network policy survives Tensorlake snapshot/restore.")
     print(f"[B4] Sandbox B {sb_b_id} terminated.")
 
 
