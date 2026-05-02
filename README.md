@@ -54,6 +54,7 @@ agentsh adds the governance layer that controls what agents can do inside the sa
 
 ### Prerequisites
 
+- Git (the Quick Start uses `git clone`)
 - Python 3.11+
 - A Tensorlake account ([cloud.tensorlake.ai](https://cloud.tensorlake.ai))
 - `TENSORLAKE_API_KEY` set in the environment
@@ -106,7 +107,7 @@ sandbox.run: /bin/bash -c "sudo whoami"
     +---------+   +---------+
 ```
 
-`AGENTSH_SHIM_FORCE=1` ensures the shim activates even when Tensorlake's exec API does not allocate a TTY.
+`AGENTSH_SHIM_FORCE=1` ensures the shim activates even when Tensorlake's exec API may not allocate a TTY.
 
 ## Configuration
 
@@ -135,7 +136,7 @@ agentsh-tensorlake/
 
 ## Testing
 
-`example.py` runs 52 tests across 7 categories:
+`example.py` opens with a `CAPABILITY DISCOVERY (agentsh detect)` section, then runs 52 security tests across 8 sections:
 
 - **Diagnostics** — FUSE mount, BASH_ENV, builtin disabling, security mode
 - **Allowed operations** — whoami, id, pwd, ls, version, env vars
@@ -156,7 +157,7 @@ agentsh-tensorlake/
 >
 > The Protection Score table below has placeholder values. To fill it:
 >
-> 1. Run `python example.py` against your Tensorlake account. The first section is `CAPABILITY DISCOVERY (agentsh detect)` — copy the output verbatim into a new file `DETECT.md` at the repo root.
+> 1. Run `.venv/bin/python example.py` against your Tensorlake account. The first section is `CAPABILITY DISCOVERY (agentsh detect)` — copy the output verbatim into a new file `DETECT.md` at the repo root.
 > 2. For each backend agentsh reports as `available` / `unavailable`, fill the corresponding row of the table below with the score and a one-line description.
 > 3. If the total is < 100, add a "For Tensorlake Engineers" subsection listing the missing backends and what runtime change would close them (mirror the structure of the daytona-test reference repo).
 > 4. If the total is 100, replace this paragraph and the TBD note with: "Result: complete enforcement. Tensorlake's Firecracker microVM exposes every backend agentsh needs."
@@ -192,7 +193,7 @@ The end of the run dumps `agentsh audit tail` so you can see the blocked attempt
 
 - [agentsh](https://github.com/canyonroad/agentsh) — Runtime security for AI agents ([docs](https://www.agentsh.org/docs/))
 - [Tensorlake](https://www.tensorlake.ai/) — Firecracker microVM sandboxes for AI agents
-- Reference comparisons: [agentsh-daytona](https://github.com/canyonroad/agentsh-daytona), [e2b-agentsh](https://github.com/canyonroad/e2b-agentsh)
+- Reference comparisons (same demo on other sandbox providers): [agentsh-daytona](https://github.com/canyonroad/agentsh-daytona), [e2b-agentsh](https://github.com/canyonroad/e2b-agentsh)
 
 ## License
 
