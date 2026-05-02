@@ -97,17 +97,21 @@ sandbox:
       allow_connect_tcp: true
       allow_bind_tcp: true
 
-  # Ptrace - kernel-level network syscall interception (connect, bind, sendto).
-  # Tensorlake's Firecracker microVM grants the privileges agentsh needs to
-  # attach ptrace to its tracees, so this is enabled by default. If
-  # `agentsh detect` reports ptrace unavailable, set enabled: false.
-  # File/signal tracing disabled: Landlock + FUSE handle file protection.
+  # Ptrace - kernel-level syscall interception (execve, connect/bind/sendto,
+  # openat, etc.). With `attach_mode: pid` and `target_pid_file` pointing at
+  # the Tensorlake workload-supervisor PID, PTRACE_SEIZE attaches to that
+  # supervisor and PTRACE_O_TRACEFORK auto-traces every descendant - including
+  # commands spawned by Tensorlake's exec API outside the agentsh process
+  # tree. This is what makes file_rules enforce against externally-spawned
+  # processes; without it, only command and network policy reach them.
+  # See DETECT.md for the architectural background.
   ptrace:
     enabled: true
-    attach_mode: "children"
+    attach_mode: "pid"
+    target_pid_file: "/run/agentsh-target.pid"
     trace:
       execve: true
-      file: false
+      file: true
       network: true
       signal: false
     performance:

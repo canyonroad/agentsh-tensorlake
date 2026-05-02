@@ -17,7 +17,7 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_19_0-i2"
+IMAGE_NAME = "agentsh-sandbox-v0_19_0-i3"
 AGENTSH_VERSION = "0.19.0"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
@@ -63,10 +63,13 @@ def build() -> None:
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
         # Install a systemd unit so agentsh server auto-starts on microVM boot.
-        # The agentsh debian package does NOT ship one, and Tensorlake's exec
-        # API does not trigger the shim's lazy-server-start path because /bin/sh
-        # is dash (not bash) and only bash was swapped for the shim. Without
-        # this unit, the policy server never runs and enforcement is inactive.
+        # The agentsh debian package does NOT ship one. The unit also writes
+        # the indexify-supervisor PID to /run/agentsh-target.pid via an
+        # ExecStartPre helper - agentsh's ptrace tracer reads that PID and
+        # attaches to it, then auto-traces every descendant via
+        # PTRACE_O_TRACEFORK. That is what makes file_rules apply to
+        # commands spawned by Tensorlake's exec API outside the agentsh
+        # process tree (see DETECT.md).
         # Note: heredocs don't survive Tensorlake's `.run()` command transport,
         # so we use printf with explicit newline escapes.
         .run(
@@ -77,6 +80,11 @@ def build() -> None:
             "'' "
             "'[Service]' "
             "'Type=simple' "
+            # ExecStartPre captures the workload-supervisor PID into a file
+            # that agentsh's ptrace tracer then reads (target_pid_file in
+            # config.yaml). pgrep returns multiple PIDs (parent + children);
+            # head -1 keeps the oldest, which is the supervisor itself.
+            "'ExecStartPre=/bin/sh -c \"pgrep -f /opt/tensorlake/runtime/indexify-supervisor | head -1 > /run/agentsh-target.pid\"' "
             "'ExecStart=/usr/bin/agentsh server --config /etc/agentsh/config.yaml' "
             "'Restart=on-failure' "
             "'RestartSec=2' "

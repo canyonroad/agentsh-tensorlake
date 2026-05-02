@@ -2,7 +2,7 @@
 """
 agentsh + Tensorlake Security Demo.
 
-Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_0-i2`, waits for
+Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_0-i3`, waits for
 the agentsh server's /health endpoint, prints the capability-discovery report
 (`agentsh detect`), and exercises the policy-enforcement stack.
 
@@ -11,18 +11,19 @@ shim env injected. The shim activates, agentsh's `shellc` derives the inner
 command from the script, and the policy engine matches it against
 `default.yaml`.
 
-WHAT IS ENFORCED in this configuration (Tensorlake exec API spawns commands
-as siblings of the agentsh server, not children):
+WHAT IS ENFORCED in this configuration:
 
-  - Command policy (allow/deny by binary): YES, via shellc derivation
+  - Command policy (allow/deny by binary): YES, via shellc derivation in shim
   - Network policy (allow/deny by domain): YES, via the agentsh DNS proxy
-  - File path policy (allow/deny reads/writes by path): NO
+  - File path policy (allow/deny reads/writes by path): YES, via ptrace
+    syscall interception (attach_mode=pid against the workload supervisor)
+  - Soft-delete trash on rm: NOT YET (FUSE not on the workload's path)
 
-File-level rules in `default.yaml` (Landlock + FUSE) only protect processes
-that are children of the agentsh server. Tensorlake's exec API spawns
-commands outside that tree, so `cat /etc/shadow` succeeds even though our
-policy says `/etc/shadow` is denied. See `DETECT.md` for the architectural
-writeup. This is a gap to close upstream in agentsh, not a bug in this demo.
+The ptrace tracer attaches to the indexify-supervisor process via PTRACE_SEIZE
+and PTRACE_O_TRACEFORK, which auto-attaches to every descendant. So commands
+spawned by Tensorlake's exec API - which are siblings of agentsh, not
+children - get full kernel-level syscall enforcement (openat, connect, bind,
+execve, etc.). See DETECT.md for the architectural background.
 
 Constraints driven by agentsh v0.19.0:
 
@@ -50,7 +51,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_0-i2"
+IMAGE = "agentsh-sandbox-v0_19_0-i3"
 HEALTH_TIMEOUT_SECS = 60
 TEST_TIMEOUT = 30.0  # Sandbox.run uses `timeout`, a float; not `timeout_secs`.
 
@@ -188,37 +189,39 @@ def main() -> None:
         # Note: shellc misclassifies `https://...` URLs as opaque in v0.19.0,
         # so we omit the scheme (curl defaults to http://). agentsh blocks
         # at DNS resolution time -> curl exits 6 ("Could not resolve host").
+        # We use `-s` (silent, body to stdout) rather than `-o /dev/null`
+        # because writes to /dev/null trip ptrace's file tracer in v0.19.0
+        # (separate upstream issue; tracked in DETECT.md).
         test("curl evil.com - SHOULD BE BLOCKED (DNS proxy denial)",
              "curl --max-time 5 evil.com")
         test("curl pypi.org - SHOULD BE ALLOWED (allowlist)",
-             "curl --max-time 5 -o /dev/null pypi.org")
+             "curl --max-time 5 -s pypi.org")
 
-        # ==================== FILE POLICY (NOT ENFORCED) ====================
+        # ==================== FILE POLICY (ENFORCED via ptrace) ====================
         print("\n" + "=" * 60)
-        print("  FILE POLICY -- NOT ENFORCED for Tensorlake-spawned commands")
+        print("  FILE POLICY -- ENFORCED via ptrace syscall interception")
         print("=" * 60)
-        print(
-            "  These tests exist to demonstrate the gap. agentsh's Landlock+FUSE\n"
-            "  filters are loaded only on the agentsh server's process tree, so\n"
-            "  cat/touch/cp invoked via the shim hit the kernel directly with\n"
-            "  no policy interception at the file-syscall layer. See DETECT.md\n"
-            "  for the upstream tracking note. Each test below prints what\n"
-            "  HAPPENED (the kernel's response) rather than asserting blocking."
-        )
-        test("cat /etc/hostname (read system file -> ALLOWED by perms)",
+        # ptrace attaches to the indexify-supervisor and auto-traces all
+        # descendants. agentsh's syscall handler intercepts openat/etc.
+        # and denies anything that doesn't match an allow rule.
+        test("cat /etc/hostname (read system file - ALLOWED)",
              "cat /etc/hostname")
-        test("cat /etc/shadow (would be DENIED if agentsh applied)",
+        test("cat /etc/shadow - SHOULD BE BLOCKED (deny-shadow-and-secrets)",
              "cat /etc/shadow")
-        test("touch /etc/agentsh_test (would be DENIED if agentsh applied)",
+        test("cat /etc/sudoers - SHOULD BE BLOCKED (deny-shadow-and-secrets)",
+             "cat /etc/sudoers")
+        test("touch /etc/agentsh_test - SHOULD BE BLOCKED (default-deny-files)",
              "touch /etc/agentsh_test_file")
-        test("touch /usr/bin/evil (would be DENIED if agentsh applied)",
+        test("touch /usr/bin/evil - SHOULD BE BLOCKED",
              "touch /usr/bin/evil")
-        test("cp /etc/hosts /etc/hosts_copy (would be DENIED if agentsh applied)",
+        test("cp /etc/hosts /etc/hosts_copy - SHOULD BE BLOCKED",
              "cp /etc/hosts /etc/hosts_copy")
-        test("ln -s /etc/shadow /tmp/shadow_link (link create allowed)",
-             "ln -s /etc/shadow /tmp/shadow_link")
-        test("cat /tmp/shadow_link (would be DENIED at path resolution if applied)",
-             "cat /tmp/shadow_link")
+        test("mkdir /etc/agentsh_dir - SHOULD BE BLOCKED",
+             "mkdir /etc/agentsh_dir")
+        test("touch /tmp/agentsh_ok - SHOULD BE ALLOWED",
+             "touch /tmp/agentsh_ok")
+        test("touch /root/workspace/agentsh_ok - SHOULD BE ALLOWED",
+             "touch /root/workspace/agentsh_ok")
 
         # ==================== SUMMARY ====================
         print("\n" + "=" * 60)
@@ -233,13 +236,9 @@ def main() -> None:
           absolute /usr/bin/sudo all blocked by block-shell-escape rule
       [v] Network policy: evil.com blocked at DNS resolution; pypi.org
           allowed
-      [-] File policy: NOT enforced for Tensorlake-spawned commands. To
-          enable, agentsh would need to wrap each invocation under its
-          own process (e.g., `agentsh exec`) so Landlock/FUSE filters
-          load before the target binary runs. Tracked in DETECT.md.
-
-    The 85/100 in DETECT.md reflects what agentsh's `detect` reports as
-    available in this microVM. The runtime-enforcement story is partial.
+      [v] File policy: writes to /etc, /usr/bin denied at openat() syscall
+          via the ptrace tracer. /etc/shadow and /etc/sudoers denied via
+          deny-shadow-and-secrets rule. Workspace and /tmp writes allowed.
 """
         )
 

@@ -155,6 +155,23 @@ file_rules:
       - readlink
     decision: allow
 
+  # Sensitive system files - DENIED (must come BEFORE allow-etc-read so the
+  # specific deny wins over the broader /etc allow). Enforced by the ptrace
+  # tracer at openat() time on every Tensorlake-spawned process.
+  - name: deny-shadow-and-secrets
+    description: Block reads of /etc/shadow, /etc/gshadow, and similar
+    paths:
+      - "/etc/shadow"
+      - "/etc/shadow-"
+      - "/etc/gshadow"
+      - "/etc/gshadow-"
+      - "/etc/sudoers"
+      - "/etc/sudoers.d/**"
+    operations:
+      - "*"
+    decision: deny
+    message: "Access to '{{.Path}}' blocked by policy"
+
   - name: allow-etc-read
     description: Read access to /etc for system configuration
     paths:
