@@ -157,28 +157,26 @@ agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **85/100** on `ag
 
 | Category | Score | Backend | What it does |
 |----------|-------|---------|--------------|
-| **File Protection** | 25/25 | landlock (active) + fuse + seccomp-notify | Available; not yet enforced for Tensorlake-spawned commands. See "Runtime enforcement" below. |
-| **Command Control** | 25/25 | seccomp-execve (active) + ptrace | Active via the agentsh shell shim. sudo/su/kill/etc. are blocked. |
-| **Network** | 20/20 | eBPF `cgroup_sock_addr` (active) + landlock-network | Active via the agentsh DNS proxy. evil.com is blocked, allowlisted domains pass. |
+| **File Protection** | 25/25 | ptrace (active for sandbox.run) + landlock + fuse + seccomp-notify | File syscalls intercepted on every workload-spawned process. |
+| **Command Control** | 25/25 | shim + seccomp-execve (available) + ptrace | Active via the agentsh shell shim. sudo/su/kill/etc. blocked. |
+| **Network** | 20/20 | eBPF `cgroup_sock_addr` + DNS proxy | Active. evil.com blocked, allowlisted domains pass. |
 | **Resource Limits** | 15/15 | cgroups v2 via delegated `agentsh.slice` | CPU/memory/process limits enforced per-session. |
 | **Isolation** | 0/15 | none — host PID namespace, full 41/41 capabilities | Gap; see "For Tensorlake Engineers" below. |
 
-## Runtime enforcement: what works, what doesn't
-
-The 85/100 score reports what agentsh's `detect` finds *available* in the kernel — it does not by itself mean every command run via `sandbox.run(...)` is policed. As wired up in this repo:
+## Runtime enforcement: end-to-end
 
 | Layer | Enforced? | Note |
 |-------|-----------|------|
 | Command policy (`sudo`, `su`, `kill`, `nc`, `ssh`, …) | ✅ Yes | shellc-derive in the shim parses simple non-opaque scripts and matches the inner binary against `default.yaml`. |
-| Network policy (allowed/denied domains) | ✅ Yes | agentsh's DNS proxy and eBPF cgroup_sock_addr filter outbound traffic. |
-| File path policy (deny reads/writes by path) | ❌ No | Landlock + FUSE filters are loaded only on the agentsh server's process tree. Tensorlake's exec API spawns commands as siblings of the agentsh server, so file syscalls aren't intercepted. `cat /etc/shadow` succeeds. |
-| Soft-delete trash on `rm` | ❌ No | Same root cause as file policy. |
+| Network policy (allowed/denied domains) | ✅ Yes | agentsh's DNS proxy and eBPF `cgroup_sock_addr` filter outbound traffic. |
+| File path policy (deny reads/writes by path) | ✅ Yes | The ptrace tracer attaches to the workload-supervisor process via `attach_mode: pid` + `target_pid_file`; `PTRACE_O_TRACEFORK` auto-traces every descendant. The syscall handler intercepts `openat`/`unlink`/etc. and returns `EACCES` on policy violation. |
+| Soft-delete trash on `rm` | ❌ Not yet | FUSE workspace mount lives on the agentsh server's process tree. Could be closed by either running the workload under a FUSE-mounted root, or implementing soft-delete in the ptrace `unlink` handler. |
 
-This is **not specific to Tensorlake** — it's how agentsh v0.19.0's runtime model works: the agent is meant to be a child of agentsh (e.g., spawned via `agentsh exec`). When the agent (or in our case Tensorlake's exec API) launches commands directly, only the shim's command-level policy applies. The detect output and the run logs in this repo are honest about this gap so it can be closed upstream. Full architectural writeup in [`DETECT.md`](./DETECT.md).
+This works because Tensorlake's microVM exposes `CAP_SYS_PTRACE` to the agentsh process and shares a PID namespace with the workload, the same conditions agentsh's [ptrace-support spec](https://github.com/canyonroad/agentsh/blob/main/docs/ptrace-support.md) targets for AWS Fargate.
 
 ## How the demos invoke commands
 
-Two practical constraints in agentsh v0.19.0 shape how every `sb.run(...)` call must look:
+Three practical constraints in agentsh v0.19.0 shape how every `sb.run(...)` call must look:
 
 1. **Pass `env=AGENTSH_ENV` on every call.** Tensorlake's exec API does not source `/etc/environment`, so the shim's `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash and policy is not enforced. The demos define a module-level `AGENTSH_ENV = {…}` and pass it on every `sb.run(...)`.
 2. **Use simple non-opaque commands.** `shellc-opaque-script` (a built-in agentsh rule) denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells, variable expansion, globs, or `https://` URLs (a known agentsh bug — see `DETECT.md`). The demos use simple positional commands and rely on `sb.write_file(...)` for any file setup that needs a redirect.
@@ -192,6 +190,8 @@ The 0/15 isolation score is the only gap on the runtime detection side. The foll
 2. **Capability-drop (+10 pts).** Start the sandbox process with a reduced capability set (e.g., `systemd CapabilityBoundingSet=` + `User=`, or `--cap-drop=ALL`). Currently the process retains the full 41/41 Linux capabilities, meaning agentsh's privilege-reduction guarantees are inactive.
 
 Both are container-runtime configuration changes; agentsh cannot apply them from inside the running process.
+
+**Caveat for #2:** if cap-drop is applied to the workload, the agentsh process loses `CAP_SYS_PTRACE` and the file-policy enforcement described above stops working. The clean end-state is to keep agentsh in a privileged sidecar with `CAP_SYS_PTRACE` while dropping everything else from the workload.
 
 ## Snapshot demo
 

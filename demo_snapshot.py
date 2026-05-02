@@ -26,7 +26,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_0-i2"
+IMAGE = "agentsh-sandbox-v0_19_0-i3"
 
 AGENTSH_ENV = {
     "AGENTSH_SHIM_FORCE": "1",
