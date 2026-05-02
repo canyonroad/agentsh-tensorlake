@@ -70,7 +70,7 @@ python -m venv .venv && .venv/bin/pip install -e .
 # One-time: register the custom image
 .venv/bin/python build_image.py
 
-# Run the security test grid (52 tests across 7 categories)
+# Run the security test grid (52 tests across 8 sections)
 .venv/bin/python example.py
 
 # Demo: snapshot/restore preserves policy

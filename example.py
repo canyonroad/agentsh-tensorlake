@@ -82,12 +82,12 @@ def main() -> None:
     client = SandboxClient.for_cloud(api_key=os.environ["TENSORLAKE_API_KEY"])
 
     print(f"[2] Creating sandbox from '{IMAGE}'...")
-    sandbox_ctx = client.create_and_connect(
+    sandbox_id = None
+    with client.create_and_connect(
         image=IMAGE, cpus=2.0, memory_mb=2048, timeout_secs=600,
-    )
-    sandbox = sandbox_ctx.__enter__()
-    try:
-        print(f"    Sandbox ID: {sandbox.id}")
+    ) as sandbox:
+        sandbox_id = sandbox.id
+        print(f"    Sandbox ID: {sandbox_id}")
 
         print("[3] Waiting for agentsh server (/health)...")
         wait_for_agentsh(sandbox)
@@ -249,10 +249,9 @@ def main() -> None:
       - Symlink escape blocked at path resolution
       - Soft-delete with agentsh trash list/restore round-trip
 """)
-    finally:
-        print("\n[CLEANUP] Terminating sandbox...")
-        sandbox_ctx.__exit__(None, None, None)
-        print(f"    Sandbox {sandbox.id} terminated.")
+
+    print("\n[CLEANUP] Sandbox terminated.")
+    print(f"    Sandbox ID was: {sandbox_id}")
 
 
 if __name__ == "__main__":
