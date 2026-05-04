@@ -17,8 +17,8 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_19_0-i3"
-AGENTSH_VERSION = "0.19.0"
+IMAGE_NAME = "agentsh-sandbox-v0_19_1-i1"
+AGENTSH_VERSION = "0.19.1"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
     f"v{AGENTSH_VERSION}/agentsh_{AGENTSH_VERSION}_linux_amd64.deb"
@@ -62,16 +62,19 @@ def build() -> None:
         .copy("config.yaml", "/etc/agentsh/config.yaml")
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
+        # shim_install is OFF in v0.19.1: the shim-installed-kernel-enforcement
+        # path that's supposed to replace ptrace-pid mode regresses on
+        # Tensorlake - the wrap-installed Landlock filter denies exec of the
+        # renamed real shells (/bin/bash.real, /bin/sh.real), so every shim
+        # invocation fails at exec with "permission denied". Filed upstream;
+        # until that's fixed, we use the v0.19.0-style ptrace-pid path which
+        # works reliably.
+        .run("printf 'shim_install=off\\n' > /etc/agentsh/shim.conf")
         # Install a systemd unit so agentsh server auto-starts on microVM boot.
-        # The agentsh debian package does NOT ship one. The unit also writes
-        # the indexify-supervisor PID to /run/agentsh-target.pid via an
-        # ExecStartPre helper - agentsh's ptrace tracer reads that PID and
-        # attaches to it, then auto-traces every descendant via
-        # PTRACE_O_TRACEFORK. That is what makes file_rules apply to
-        # commands spawned by Tensorlake's exec API outside the agentsh
-        # process tree (see DETECT.md).
-        # Note: heredocs don't survive Tensorlake's `.run()` command transport,
-        # so we use printf with explicit newline escapes.
+        # ExecStartPre captures the indexify-supervisor PID to a file that
+        # agentsh's ptrace tracer reads via target_pid_file in config.yaml.
+        # PTRACE_O_TRACEFORK then auto-traces every descendant of the
+        # supervisor, including commands spawned by Tensorlake's exec API.
         .run(
             "printf '%s\\n' "
             "'[Unit]' "
@@ -80,10 +83,6 @@ def build() -> None:
             "'' "
             "'[Service]' "
             "'Type=simple' "
-            # ExecStartPre captures the workload-supervisor PID into a file
-            # that agentsh's ptrace tracer then reads (target_pid_file in
-            # config.yaml). pgrep returns multiple PIDs (parent + children);
-            # head -1 keeps the oldest, which is the supervisor itself.
             "'ExecStartPre=/bin/sh -c \"pgrep -f /opt/tensorlake/runtime/indexify-supervisor | head -1 > /run/agentsh-target.pid\"' "
             "'ExecStart=/usr/bin/agentsh server --config /etc/agentsh/config.yaml' "
             "'Restart=on-failure' "

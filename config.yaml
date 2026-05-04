@@ -97,14 +97,13 @@ sandbox:
       allow_connect_tcp: true
       allow_bind_tcp: true
 
-  # Ptrace - kernel-level syscall interception (execve, connect/bind/sendto,
-  # openat, etc.). With `attach_mode: pid` and `target_pid_file` pointing at
-  # the Tensorlake workload-supervisor PID, PTRACE_SEIZE attaches to that
-  # supervisor and PTRACE_O_TRACEFORK auto-traces every descendant - including
-  # commands spawned by Tensorlake's exec API outside the agentsh process
-  # tree. This is what makes file_rules enforce against externally-spawned
-  # processes; without it, only command and network policy reach them.
-  # See DETECT.md for the architectural background.
+  # Ptrace - kernel-level syscall interception. Required on Tensorlake until
+  # v0.19.1's shim-installed kernel enforcement is fixed (the wrap-installed
+  # Landlock denies exec of /bin/bash.real). With attach_mode=pid +
+  # target_pid_file pointing at the indexify-supervisor PID, PTRACE_SEIZE
+  # attaches to that supervisor and PTRACE_O_TRACEFORK auto-traces every
+  # descendant - including commands spawned by Tensorlake's exec API outside
+  # the agentsh process tree. See DETECT.md.
   ptrace:
     enabled: true
     attach_mode: "pid"

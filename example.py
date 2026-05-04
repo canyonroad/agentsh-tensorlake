@@ -2,7 +2,7 @@
 """
 agentsh + Tensorlake Security Demo.
 
-Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_0-i3`, waits for
+Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_1-i1`, waits for
 the agentsh server's /health endpoint, prints the capability-discovery report
 (`agentsh detect`), and exercises the policy-enforcement stack.
 
@@ -51,7 +51,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_0-i3"
+IMAGE = "agentsh-sandbox-v0_19_1-i1"
 HEALTH_TIMEOUT_SECS = 60
 TEST_TIMEOUT = 30.0  # Sandbox.run uses `timeout`, a float; not `timeout_secs`.
 
