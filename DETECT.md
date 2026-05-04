@@ -1,7 +1,7 @@
 # `agentsh detect` Capture — Tensorlake Firecracker microVM
 
-**Captured:** 2026-05-01 against `agentsh-sandbox-v0_19_0-i3` on Tensorlake Cloud.
-**agentsh version:** `0.19.0+bcc7067`
+**Captured:** 2026-05-04 against `agentsh-sandbox-v0_19_1-i1` on Tensorlake Cloud.
+**agentsh version:** `0.19.1+eedec01`
 **Kernel:** `Linux tl-sbx 6.8.0-106-generic #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar 6 07:58:08 UTC 2026 x86_64`
 
 Refresh this file when the agentsh version or Tensorlake's microVM kernel changes.
@@ -62,6 +62,16 @@ Every layer in the policy enforces against Tensorlake-spawned commands:
 
 This is the model the agentsh ptrace-support spec describes for AWS Fargate (`SYS_PTRACE` + `pidMode: task`). It works equally well for Tensorlake (Firecracker microVM with `CAP_SYS_PTRACE` and shared host PID namespace) and probably for any sandbox-SDK environment that gives agentsh both of those.
 
+## Why ptrace-pid mode and not shim_install
+
+agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses**: the wrap-installed Landlock filter denies `execve()` on `/bin/bash.real`, so every shim invocation fails at exec with `permission denied`. Filed at [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283). Until that's fixed this image keeps `shim_install=off` and uses the v0.19.0-style ptrace-pid path which works on v0.19.1 just as well.
+
+The other v0.19.1 fixes are still in effect on this image:
+- cgroup writability probe now correctly reports `cgroups_v2 ✓` only when `mkdir` of child cgroups actually succeeds (#275/#276)
+- `.real` basename matching at policy level (#278) — `commands: [bash]` now matches `/bin/bash.real`
+- unixwrap PATH fallback to standard system dirs (#277)
+- `attach_mode: pid` config string now actually wired through to runtime (#269)
+
 ## Build-process gotchas (for reference)
 
 For the next person who tries to build a similar image:
@@ -83,11 +93,12 @@ When invoking commands via the SDK so the agentsh shim activates:
 
 ## Upstream issues to track
 
-1. **agentsh: `https://...` URLs misclassified as opaque** by shellc. Workaround: omit the scheme or quote.
-2. **agentsh: `/dev/null` writes denied even with `allow-dev-run` rule covering `/dev/**`.** No deny event in audit; possibly a path-resolution edge case in the ptrace file handler. Workaround: avoid `-o /dev/null`.
-3. **agentsh: `agentsh session create <name>` rejects policy with `compile policy: undefined variable: HOME`** if HOME isn't passed.
-4. **agentsh: no systemd unit shipped in the deb.** Add `systemd/agentsh.service` to the Debian package; integrators currently write their own.
-5. **agentsh: shim-loaded Landlock for environments without `CAP_SYS_PTRACE`.** Filed at [canyonroad/agentsh#267](https://github.com/canyonroad/agentsh/issues/267) as a complementary path for restricted environments where ptrace-pid mode isn't available.
+1. **[canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283)** — v0.19.1 regression: wrap-installed Landlock denies exec of `/bin/bash.real` on Tensorlake. Until fixed we must use `shim_install=off` + ptrace-pid mode.
+2. **agentsh: `https://...` URLs misclassified as opaque** by shellc. Workaround: omit the scheme or quote.
+3. **agentsh: `/dev/null` writes denied even with `allow-dev-run` rule covering `/dev/**`.** No deny event in audit; possibly a path-resolution edge case in the ptrace file handler. Workaround: avoid `-o /dev/null`.
+4. **agentsh: `agentsh session create <name>` rejects policy with `compile policy: undefined variable: HOME`** if HOME isn't passed.
+5. **agentsh: no systemd unit shipped in the deb.** Add `systemd/agentsh.service` to the Debian package; integrators currently write their own.
+6. **[canyonroad/agentsh#267](https://github.com/canyonroad/agentsh/issues/267)** + **[#268](https://github.com/canyonroad/agentsh/issues/268)** — shim-loaded Landlock / shim-installed seccomp-notify proposals. Both closed by #274 in v0.19.1; see #283 for the Tensorlake-specific regression that prevents using the new path here.
 
 ## Tensorlake-runtime issues (the 0/15 isolation gap)
 

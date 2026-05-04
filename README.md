@@ -1,6 +1,6 @@
 # agentsh + Tensorlake
 
-Runtime security governance for AI agents using [agentsh](https://github.com/canyonroad/agentsh) v0.19.0 with [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandboxes.
+Runtime security governance for AI agents using [agentsh](https://github.com/canyonroad/agentsh) v0.19.1 with [Tensorlake](https://www.tensorlake.ai/) Firecracker microVM sandboxes.
 
 ## Why agentsh + Tensorlake?
 
@@ -153,7 +153,7 @@ agentsh-tensorlake/
 
 ## Protection Score
 
-agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **85/100** on `agentsh detect`. Every security backend agentsh needs (FUSE, Landlock, seccomp, ptrace, eBPF, cgroups v2) is available; only PID-namespace isolation and capability-drop are missing. Full output is committed in [`DETECT.md`](./DETECT.md).
+agentsh v0.19.1 inside a Tensorlake Firecracker microVM scores **85/100** on `agentsh detect`. Every security backend agentsh needs (FUSE, Landlock, seccomp, ptrace, eBPF, cgroups v2) is available; only PID-namespace isolation and capability-drop are missing. Full output is committed in [`DETECT.md`](./DETECT.md).
 
 | Category | Score | Backend | What it does |
 |----------|-------|---------|--------------|
@@ -173,6 +173,8 @@ agentsh v0.19.0 inside a Tensorlake Firecracker microVM scores **85/100** on `ag
 | Soft-delete trash on `rm` | ❌ Not yet | FUSE workspace mount lives on the agentsh server's process tree. Could be closed by either running the workload under a FUSE-mounted root, or implementing soft-delete in the ptrace `unlink` handler. |
 
 This works because Tensorlake's microVM exposes `CAP_SYS_PTRACE` to the agentsh process and shares a PID namespace with the workload, the same conditions agentsh's [ptrace-support spec](https://github.com/canyonroad/agentsh/blob/main/docs/ptrace-support.md) targets for AWS Fargate.
+
+> **Note on shim_install (v0.19.1).** agentsh v0.19.1 ships shim-installed kernel enforcement as the recommended mode for sandbox-SDK integrations (closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path currently regresses — the wrap-installed Landlock filter denies exec of `/bin/bash.real` so every shim invocation fails with `permission denied`. Filed at [#283](https://github.com/canyonroad/agentsh/issues/283). Until that's fixed this image keeps `shim_install=off` and uses ptrace-pid mode, which works correctly on v0.19.1.
 
 ## How the demos invoke commands
 
