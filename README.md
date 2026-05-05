@@ -125,7 +125,7 @@ agentsh-tensorlake/
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
-├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_19_0
+├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_19_2_rc1-i3
 ├── config.yaml           # agentsh server runtime config
 ├── default.yaml          # agentsh policy rules
 ├── example.py            # 52 security tests + capability discovery
@@ -178,7 +178,7 @@ This works because Tensorlake's microVM exposes `CAP_SYS_PTRACE` to the agentsh 
 
 ## How the demos invoke commands
 
-Three practical constraints in agentsh v0.19.0 shape how every `sb.run(...)` call must look:
+Three practical constraints in agentsh shape how every `sb.run(...)` call must look:
 
 1. **Pass `env=AGENTSH_ENV` on every call.** Tensorlake's exec API does not source `/etc/environment`, so the shim's `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash and policy is not enforced. The demos define a module-level `AGENTSH_ENV = {…}` and pass it on every `sb.run(...)`.
 2. **Use simple non-opaque commands.** `shellc-opaque-script` (a built-in agentsh rule) denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells, variable expansion, globs, or `https://` URLs (a known agentsh bug — see `DETECT.md`). The demos use simple positional commands and rely on `sb.write_file(...)` for any file setup that needs a redirect.

@@ -96,7 +96,7 @@ When invoking commands via the SDK so the agentsh shim activates:
 
 1. **Pass `env=AGENTSH_ENV` to every `sb.run(...)`.** Tensorlake's exec API does NOT source `/etc/environment`, so `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash.
 2. **`Sandbox.run` parameter is `timeout`, NOT `timeout_secs`.** The other sibling parameter (on `create_and_connect`) IS `timeout_secs`. Mixing them silently disables the per-command timeout.
-3. **Avoid opaque scripts.** agentsh v0.19.0's `shellc-opaque-script` rule denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `>>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells (`(...)`, `$(...)`), variable expansion (`$VAR`, `%{var}`), globs (`*.go`), or — bug — `https://` URLs. Use simple positional commands or split into multiple `sb.run` calls. Use `sb.write_file(...)` for file setup that needs a redirect.
+3. **Avoid opaque scripts.** agentsh's `shellc-opaque-script` rule (still present in v0.19.2-rc1) denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `>>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells (`(...)`, `$(...)`), variable expansion (`$VAR`, `%{var}`), globs (`*.go`), or — bug — `https://` URLs. Use simple positional commands or split into multiple `sb.run` calls. Use `sb.write_file(...)` for file setup that needs a redirect.
 4. **Avoid `curl -o /dev/null`.** The ptrace file tracer denies writes to `/dev/null` even when the policy allows `/dev/**` (separate upstream issue tracked in agentsh). Use `curl -s` (silent, body to stdout) instead.
 
 ## Upstream issues to track

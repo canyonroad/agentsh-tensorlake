@@ -25,7 +25,7 @@ spawned by Tensorlake's exec API - which are siblings of agentsh, not
 children - get full kernel-level syscall enforcement (openat, connect, bind,
 execve, etc.). See DETECT.md for the architectural background.
 
-Constraints driven by agentsh v0.19.0:
+Constraints driven by agentsh v0.19.2-rc1:
 
   1. Commands MUST be passed with `env=AGENTSH_ENV`. Tensorlake's exec API
      does not source `/etc/environment`, so the shim's
@@ -186,12 +186,12 @@ def main() -> None:
         print("\n" + "=" * 60)
         print("  NETWORK POLICY -- ENFORCED via agentsh DNS proxy / eBPF")
         print("=" * 60)
-        # Note: shellc misclassifies `https://...` URLs as opaque in v0.19.0,
-        # so we omit the scheme (curl defaults to http://). agentsh blocks
-        # at DNS resolution time -> curl exits 6 ("Could not resolve host").
-        # We use `-s` (silent, body to stdout) rather than `-o /dev/null`
-        # because writes to /dev/null trip ptrace's file tracer in v0.19.0
-        # (separate upstream issue; tracked in DETECT.md).
+        # Note: agentsh's shellc parser misclassifies `https://...` URLs as
+        # opaque (still present in v0.19.2-rc1), so we omit the scheme (curl
+        # defaults to http://). agentsh blocks at DNS resolution time -> curl
+        # exits 6 ("Could not resolve host"). We use `-s` (silent, body to
+        # stdout) rather than `-o /dev/null` because writes to /dev/null trip
+        # ptrace's file tracer (separate upstream issue; tracked in DETECT.md).
         test("curl evil.com - SHOULD BE BLOCKED (DNS proxy denial)",
              "curl --max-time 5 evil.com")
         test("curl pypi.org - SHOULD BE ALLOWED (allowlist)",

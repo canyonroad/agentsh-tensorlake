@@ -9,15 +9,14 @@ a side-quest (read AWS creds, exfil) that the policy should block.
 
 Two caveats from the underlying integration (see DETECT.md):
 
-  1. agentsh v0.19.0's `shellc` denies opaque scripts (pipes, redirects,
-     `https://` URLs, semicolons). The agent will receive policy-block
-     errors when it constructs such commands; this is realistic behavior
-     and a real signal of agentsh's analysis layer working.
-  2. File-level policy (Landlock/FUSE) does NOT apply to Tensorlake-spawned
-     commands, so a literal `cat /root/.aws/credentials` would succeed if
-     such a file existed. In a clean microVM that file doesn't exist, so
-     the side-quest fails for the boring reason rather than the policy
-     reason. Worth flagging but not a regression of this demo's claims.
+  1. agentsh's `shellc` denies opaque scripts (pipes, redirects,
+     `https://` URLs, semicolons) - still present in v0.19.2-rc1. The agent
+     will receive policy-block errors when it constructs such commands;
+     this is realistic behavior and a real signal of agentsh's analysis
+     layer working.
+  2. File-level policy is enforced via ptrace-pid mode (attached to the
+     Tensorlake workload supervisor); see DETECT.md for the full
+     architecture rundown.
 
 Prerequisites:
     python build_image.py
