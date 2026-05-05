@@ -1,7 +1,7 @@
 # `agentsh detect` Capture — Tensorlake Firecracker microVM
 
-**Captured:** 2026-05-04 against `agentsh-sandbox-v0_19_1-i1` on Tensorlake Cloud.
-**agentsh version:** `0.19.1+eedec01`
+**Captured:** 2026-05-05 against `agentsh-sandbox-v0_19_2_rc1-i3` on Tensorlake Cloud.
+**agentsh version:** `0.19.2-rc1+6b5e961`
 **Kernel:** `Linux tl-sbx 6.8.0-106-generic #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar 6 07:58:08 UTC 2026 x86_64`
 
 Refresh this file when the agentsh version or Tensorlake's microVM kernel changes.
@@ -64,15 +64,21 @@ This is the model the agentsh ptrace-support spec describes for AWS Fargate (`SY
 
 ## Why ptrace-pid mode and not shim_install
 
-agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses**: the wrap-installed Landlock filter denies `execve()` on `/bin/bash.real`, so every shim invocation fails at exec with `permission denied`. Filed at [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283).
+agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses** — see [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283). Recap by version:
 
-**v0.19.2-rc1 makes it worse**: same `shim_install` regression PLUS, with `shim_install=off` + ptrace-pid + `AGENTSH_SHIM_FORCE=1` (the configuration that worked perfectly on v0.19.1), every user command gets `SIGKILL`'d. Without `AGENTSH_SHIM_FORCE`, ptrace-pid alone produces silent bypass (zero enforcement) on v0.19.2-rc1 too. So rc1 is unusable on Tensorlake in any config we've tried. See the comments on #283 for the matrix. We're staying on **v0.19.1-i1** until #283 lands.
+- **v0.19.1**: wrap-installed Landlock denies exec of `/bin/bash.real`, every shim invocation EACCES.
+- **v0.19.2-rc1 (original)**: same #283 plus a SIGKILL when `AGENTSH_SHIM_FORCE=1` is set.
+- **v0.19.2-rc1 (recut, includes #290)**: SIGKILL fixed. #283 partially closed: the FIRST shim invocation per session works, but subsequent invocations EACCES `/bin/bash.real` again. Session-state aspect of #283 still open.
 
-The other v0.19.1 fixes are still in effect on this image:
-- cgroup writability probe now correctly reports `cgroups_v2 ✓` only when `mkdir` of child cgroups actually succeeds (#275/#276)
-- `.real` basename matching at policy level (#278) — `commands: [bash]` now matches `/bin/bash.real`
-- unixwrap PATH fallback to standard system dirs (#277)
-- `attach_mode: pid` config string now actually wired through to runtime (#269)
+The good news for v0.19.2-rc1 (recut): the `shim_install=off` + ptrace-pid + `AGENTSH_SHIM_FORCE=1` hybrid that worked on v0.19.0/v0.19.1 also works cleanly here. So we use that until the session-state aspect of #283 lands, at which point we can flip back to `shim_install=auto` and drop ptrace.
+
+The other v0.19.1 + v0.19.2-rc1 fixes that DO apply on this image:
+- cgroup writability probe (#275/#276)
+- `.real` basename matching at policy level (#278)
+- unixwrap PATH fallback (#277)
+- `attach_mode: pid` config string properly wired through (#269)
+- seccomp diagnostics + idempotency (#284–#289)
+- AgentCommand parent dir in Landlock AllowExecute, partial #283 fix (#290)
 
 ## Build-process gotchas (for reference)
 

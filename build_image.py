@@ -17,8 +17,8 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_19_1-i1"
-AGENTSH_VERSION = "0.19.1"
+IMAGE_NAME = "agentsh-sandbox-v0_19_2_rc1-i3"
+AGENTSH_VERSION = "0.19.2-rc1"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
     f"v{AGENTSH_VERSION}/agentsh_{AGENTSH_VERSION}_linux_amd64.deb"
@@ -62,14 +62,14 @@ def build() -> None:
         .copy("config.yaml", "/etc/agentsh/config.yaml")
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
-        # shim_install=off because the new shim-installed kernel enforcement
-        # path regresses on Tensorlake (#283 in agentsh):
-        #   - v0.19.1: wrap-installed Landlock denies exec of /bin/bash.real
-        #     so every shim invocation fails with EACCES.
-        #   - v0.19.2-rc1: same #283 plus AGENTSH_SHIM_FORCE=1 SIGKILLs the
-        #     process when the shim's wrap-init fails.
-        # Until #283 is fixed we use shim_install=off + ptrace-pid mode,
-        # which works on both v0.19.1 and on v0.19.0 unchanged.
+        # shim_install=off + ptrace-pid hybrid. The recut v0.19.2-rc1
+        # includes #290 which partially closes #283: the wrap-installed
+        # Landlock now grants exec on the AgentCommand parent dir on the
+        # FIRST shim invocation, but subsequent invocations in the same
+        # session lose the permission and EACCES on /bin/bash.real. Until
+        # the session-state aspect is fixed, we keep the ptrace-pid path
+        # which works reliably on this rc1 build (no SIGKILL like the
+        # original rc1 had).
         .run("printf 'shim_install=off\\n' > /etc/agentsh/shim.conf")
         # Install a systemd unit so agentsh server auto-starts on microVM
         # boot. ExecStartPre captures the indexify-supervisor PID for
