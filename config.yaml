@@ -98,12 +98,12 @@ sandbox:
       allow_bind_tcp: true
 
   # Ptrace - kernel-level syscall interception. Required on Tensorlake until
-  # v0.19.1's shim-installed kernel enforcement is fixed (the wrap-installed
-  # Landlock denies exec of /bin/bash.real). With attach_mode=pid +
-  # target_pid_file pointing at the indexify-supervisor PID, PTRACE_SEIZE
-  # attaches to that supervisor and PTRACE_O_TRACEFORK auto-traces every
-  # descendant - including commands spawned by Tensorlake's exec API outside
-  # the agentsh process tree. See DETECT.md.
+  # the v0.19.1+ shim-installed kernel enforcement regression (#283) is
+  # fixed. With attach_mode=pid + target_pid_file pointing at the
+  # indexify-supervisor PID, PTRACE_SEIZE attaches to that supervisor and
+  # PTRACE_O_TRACEFORK auto-traces every descendant - including commands
+  # spawned by Tensorlake's exec API outside the agentsh process tree.
+  # See DETECT.md.
   ptrace:
     enabled: true
     attach_mode: "pid"

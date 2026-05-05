@@ -62,19 +62,18 @@ def build() -> None:
         .copy("config.yaml", "/etc/agentsh/config.yaml")
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
-        # shim_install is OFF in v0.19.1: the shim-installed-kernel-enforcement
-        # path that's supposed to replace ptrace-pid mode regresses on
-        # Tensorlake - the wrap-installed Landlock filter denies exec of the
-        # renamed real shells (/bin/bash.real, /bin/sh.real), so every shim
-        # invocation fails at exec with "permission denied". Filed upstream;
-        # until that's fixed, we use the v0.19.0-style ptrace-pid path which
-        # works reliably.
+        # shim_install=off because the new shim-installed kernel enforcement
+        # path regresses on Tensorlake (#283 in agentsh):
+        #   - v0.19.1: wrap-installed Landlock denies exec of /bin/bash.real
+        #     so every shim invocation fails with EACCES.
+        #   - v0.19.2-rc1: same #283 plus AGENTSH_SHIM_FORCE=1 SIGKILLs the
+        #     process when the shim's wrap-init fails.
+        # Until #283 is fixed we use shim_install=off + ptrace-pid mode,
+        # which works on both v0.19.1 and on v0.19.0 unchanged.
         .run("printf 'shim_install=off\\n' > /etc/agentsh/shim.conf")
-        # Install a systemd unit so agentsh server auto-starts on microVM boot.
-        # ExecStartPre captures the indexify-supervisor PID to a file that
-        # agentsh's ptrace tracer reads via target_pid_file in config.yaml.
-        # PTRACE_O_TRACEFORK then auto-traces every descendant of the
-        # supervisor, including commands spawned by Tensorlake's exec API.
+        # Install a systemd unit so agentsh server auto-starts on microVM
+        # boot. ExecStartPre captures the indexify-supervisor PID for
+        # ptrace-pid mode.
         .run(
             "printf '%s\\n' "
             "'[Unit]' "

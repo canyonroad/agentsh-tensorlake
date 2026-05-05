@@ -64,7 +64,9 @@ This is the model the agentsh ptrace-support spec describes for AWS Fargate (`SY
 
 ## Why ptrace-pid mode and not shim_install
 
-agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses**: the wrap-installed Landlock filter denies `execve()` on `/bin/bash.real`, so every shim invocation fails at exec with `permission denied`. Filed at [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283). Until that's fixed this image keeps `shim_install=off` and uses the v0.19.0-style ptrace-pid path which works on v0.19.1 just as well.
+agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses**: the wrap-installed Landlock filter denies `execve()` on `/bin/bash.real`, so every shim invocation fails at exec with `permission denied`. Filed at [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283).
+
+**v0.19.2-rc1 makes it worse**: same `shim_install` regression PLUS, with `shim_install=off` + ptrace-pid + `AGENTSH_SHIM_FORCE=1` (the configuration that worked perfectly on v0.19.1), every user command gets `SIGKILL`'d. Without `AGENTSH_SHIM_FORCE`, ptrace-pid alone produces silent bypass (zero enforcement) on v0.19.2-rc1 too. So rc1 is unusable on Tensorlake in any config we've tried. See the comments on #283 for the matrix. We're staying on **v0.19.1-i1** until #283 lands.
 
 The other v0.19.1 fixes are still in effect on this image:
 - cgroup writability probe now correctly reports `cgroups_v2 ✓` only when `mkdir` of child cgroups actually succeeds (#275/#276)
