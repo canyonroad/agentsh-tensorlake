@@ -1,5 +1,5 @@
 # agentsh server configuration for Tensorlake sandbox
-# Updated for agentsh v0.19.2-rc1
+# Updated for agentsh v0.19.2
 # Policy-based security mode (relies on default.yaml for enforcement)
 
 server:
@@ -40,7 +40,7 @@ audit:
     max_age_days: 90
 
 # =============================================================================
-# SECURITY CONFIGURATION (v0.19.2-rc1)
+# SECURITY CONFIGURATION (v0.19.2)
 # =============================================================================
 
 sandbox:
@@ -97,13 +97,14 @@ sandbox:
       allow_connect_tcp: true
       allow_bind_tcp: true
 
-  # Ptrace - kernel-level syscall interception. With attach_mode=pid +
-  # target_pid_file pointing at the indexify-supervisor PID, PTRACE_SEIZE
-  # attaches to that supervisor and PTRACE_O_TRACEFORK auto-traces every
-  # descendant - including commands spawned by Tensorlake's exec API
-  # outside the agentsh process tree. Required until the recut v0.19.2-rc1
-  # session-state aspect of #283 is fully closed (first shim invocation
-  # works, subsequent invocations EACCES /bin/bash.real).
+  # Ptrace - kernel-level syscall interception. attach_mode=pid +
+  # target_pid_file points at indexify-supervisor PID, so PTRACE_SEIZE +
+  # PTRACE_O_TRACEFORK auto-trace every descendant - including commands
+  # spawned by Tensorlake's exec API outside the agentsh process tree.
+  # v0.19.2 (recut, #290 + #291) made shim_install=auto installable,
+  # but the shim alone misses signal-blocking (kill -9 1) and network-
+  # proxy denials (curl evil.com) - those still need the ptrace+eBPF
+  # tracer. Hybrid (auto + ptrace-pid) is the working configuration.
   ptrace:
     enabled: true
     attach_mode: "pid"

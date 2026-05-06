@@ -37,7 +37,7 @@ import time
 from anthropic import Anthropic
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_2_rc1-i3"
+IMAGE = "agentsh-sandbox-v0_19_2-i1"
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 MAX_TURNS = 5
 

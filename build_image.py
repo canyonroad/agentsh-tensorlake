@@ -17,8 +17,8 @@ import sys
 
 from tensorlake import Image
 
-IMAGE_NAME = "agentsh-sandbox-v0_19_2_rc1-i3"
-AGENTSH_VERSION = "0.19.2-rc1"
+IMAGE_NAME = "agentsh-sandbox-v0_19_2-i1"
+AGENTSH_VERSION = "0.19.2"
 DEB_URL = (
     f"https://github.com/canyonroad/agentsh/releases/download/"
     f"v{AGENTSH_VERSION}/agentsh_{AGENTSH_VERSION}_linux_amd64.deb"
@@ -62,18 +62,15 @@ def build() -> None:
         .copy("config.yaml", "/etc/agentsh/config.yaml")
         # Allow non-root FUSE mounts (for parity with reference repos)
         .run('echo "user_allow_other" >> /etc/fuse.conf')
-        # shim_install=off + ptrace-pid hybrid. The recut v0.19.2-rc1
-        # includes #290 which partially closes #283: the wrap-installed
-        # Landlock now grants exec on the AgentCommand parent dir on the
-        # FIRST shim invocation, but subsequent invocations in the same
-        # session lose the permission and EACCES on /bin/bash.real. Until
-        # the session-state aspect is fixed, we keep the ptrace-pid path
-        # which works reliably on this rc1 build (no SIGKILL like the
-        # original rc1 had).
-        .run("printf 'shim_install=off\\n' > /etc/agentsh/shim.conf")
+        # v0.19.2 (final, includes #290 + #291) hybrid: shim_install=auto fixes
+        # bug B (wrap filter EACCES on /bin/bash.real) for sb.run() commands,
+        # while ptrace-pid attached to indexify-supervisor covers what the
+        # shim cannot - signal blocking (kill -9 1) and network DNS/proxy
+        # denials (curl evil.com). Shim-only mode (no ptrace) misses both.
+        .run("printf 'shim_install=auto\\n' > /etc/agentsh/shim.conf")
         # Install a systemd unit so agentsh server auto-starts on microVM
         # boot. ExecStartPre captures the indexify-supervisor PID for
-        # ptrace-pid mode.
+        # ptrace-pid attach.
         .run(
             "printf '%s\\n' "
             "'[Unit]' "
