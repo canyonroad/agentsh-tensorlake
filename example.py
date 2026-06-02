@@ -2,7 +2,7 @@
 """
 agentsh + Tensorlake Security Demo.
 
-Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_19_2-i1`, waits for
+Boots a Tensorlake sandbox built from `agentsh-sandbox-v0_20_3-i1`, waits for
 the agentsh server's /health endpoint, prints the capability-discovery report
 (`agentsh detect`), and exercises the policy-enforcement stack.
 
@@ -17,7 +17,8 @@ WHAT IS ENFORCED in this configuration:
   - Network policy (allow/deny by domain): YES, via the agentsh DNS proxy
   - File path policy (allow/deny reads/writes by path): YES, via ptrace
     syscall interception (attach_mode=pid against the workload supervisor)
-  - Soft-delete trash on rm: NOT YET (FUSE not on the workload's path)
+  - Signal policy (e.g. kill -9 1): YES, via ptrace
+  - Soft-delete trash on rm: NOT YET (rm still removes the file; trash empty)
 
 The ptrace tracer attaches to the indexify-supervisor process via PTRACE_SEIZE
 and PTRACE_O_TRACEFORK, which auto-attaches to every descendant. So commands
@@ -25,16 +26,25 @@ spawned by Tensorlake's exec API - which are siblings of agentsh, not
 children - get full kernel-level syscall enforcement (openat, connect, bind,
 execve, etc.). See DETECT.md for the architectural background.
 
-Constraints driven by agentsh v0.19.2-rc1:
+Notes for agentsh v0.20.3 on the tensorlake/ubuntu-systemd base:
 
-  1. Commands MUST be passed with `env=AGENTSH_ENV`. Tensorlake's exec API
-     does not source `/etc/environment`, so the shim's
-     `AGENTSH_SHIM_FORCE`/`AGENTSH_SERVER` environment must be set per call.
-  2. Scripts MUST be non-opaque. `shellc` denies any `bash -c "..."` whose
-     payload contains pipes, redirects, semicolons, logical operators, globs,
-     subshells, or `https://` URLs (rule: `shellc-opaque-script`). Tests use
-     simple commands only; `sb.write_file(...)` is used for any setup that
-     needs to put data into the filesystem.
+  1. The base runs sb.run() commands as the non-root user `tl-user`, but the
+     agentsh shim routes each shimmed command into the agentsh server's session
+     (which runs as root via systemd), so inside a shimmed command `whoami` is
+     `root` and the cwd is a FUSE-mounted session workspace. The workload still
+     drops all 41 capabilities, so `agentsh detect` now scores capability-drop.
+  2. Commands MUST be passed with `env=AGENTSH_ENV`. Tensorlake's exec API does
+     not source `/etc/environment`, so the shim's `AGENTSH_SHIM_FORCE` /
+     `AGENTSH_SERVER` must be set per call or the shim falls through to plain
+     bash and policy is not enforced.
+  3. Opaque scripts now RUN. With `seccomp.shellc.opaque=enforce` (v0.20.3
+     default) plus ptrace active, `bash -c` payloads containing pipes,
+     redirects, globs, `&&`, or `https://` URLs execute and stay file/network
+     policy-checked (e.g. `curl https://evil.com` is still blocked). The tests
+     below still use simple commands for clarity, but the old "no
+     metacharacters" constraint is gone. One caveat: opaque-wrapping bypasses
+     command-NAME deny rules (e.g. `echo x | sudo whoami` runs) - file,
+     network, and signal policy still apply. See DETECT.md.
 
 Prerequisites:
     pip install -e .
@@ -51,7 +61,7 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_2-i1"
+IMAGE = "agentsh-sandbox-v0_20_3-i1"
 HEALTH_TIMEOUT_SECS = 60
 TEST_TIMEOUT = 30.0  # Sandbox.run uses `timeout`, a float; not `timeout_secs`.
 
@@ -63,7 +73,7 @@ AGENTSH_ENV = {
     "AGENTSH_SHIM_FORCE": "1",
     "AGENTSH_SERVER": "http://127.0.0.1:18080",
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "HOME": "/root",
+    "HOME": "/home/tl-user",
 }
 
 
@@ -141,7 +151,7 @@ def main() -> None:
         # Seed workspace files via Tensorlake's write API so we can later
         # exercise reads through the shim. write_file bypasses the shim, so
         # this setup itself isn't a policy test - it's just fixture data.
-        sandbox.write_file("/root/workspace/test_read.txt", b"hello from setup\n")
+        sandbox.write_file("/workspace/test_read.txt", b"hello from setup\n")
 
         test = make_test_runner(sandbox)
 
@@ -159,9 +169,9 @@ def main() -> None:
         test("whoami - current user", "whoami")
         test("id - user info", "id")
         test("pwd - working directory", "pwd")
-        test("ls /root/workspace", "ls /root/workspace")
+        test("ls /workspace", "ls /workspace")
         test("agentsh --version", "agentsh --version")
-        test("read seeded workspace file", "cat /root/workspace/test_read.txt")
+        test("read seeded workspace file", "cat /workspace/test_read.txt")
         test("env whoami - allowed (env wrapper transparent)", "env whoami")
 
         # ==================== COMMAND POLICY (ENFORCED) ====================
@@ -184,18 +194,19 @@ def main() -> None:
 
         # ==================== NETWORK POLICY (ENFORCED) ====================
         print("\n" + "=" * 60)
-        print("  NETWORK POLICY -- ENFORCED via agentsh DNS proxy / eBPF")
+        print("  NETWORK POLICY -- ENFORCED via agentsh DNS proxy")
         print("=" * 60)
-        # Note: agentsh's shellc parser misclassifies `https://...` URLs as
-        # opaque (still present in v0.19.2-rc1), so we omit the scheme (curl
-        # defaults to http://). agentsh blocks at DNS resolution time -> curl
-        # exits 6 ("Could not resolve host"). We use `-s` (silent, body to
-        # stdout) rather than `-o /dev/null` because writes to /dev/null trip
-        # ptrace's file tracer (separate upstream issue; tracked in DETECT.md).
-        test("curl evil.com - SHOULD BE BLOCKED (DNS proxy denial)",
-             "curl --max-time 5 evil.com")
-        test("curl pypi.org - SHOULD BE ALLOWED (allowlist)",
-             "curl --max-time 5 -s pypi.org")
+        # On v0.20.3 the agentsh DNS proxy enforces the domain allow/deny list.
+        # (eBPF is unavailable on this base's kernel - no CONFIG_DEBUG_INFO_BTF -
+        # so `agentsh detect` scores network 0/20, but proxy-level enforcement
+        # still works: evil.com is denied.) `https://` URLs are no longer
+        # misclassified as opaque, so we keep the scheme. We use `-s` (body to
+        # stdout) rather than `-o /dev/null` to avoid the ptrace /dev/null
+        # write quirk noted in DETECT.md.
+        test("curl https://evil.com - SHOULD BE BLOCKED (DNS proxy denial)",
+             "curl --max-time 5 -s https://evil.com")
+        test("curl https://pypi.org - SHOULD BE ALLOWED (allowlist)",
+             "curl --max-time 8 -s https://pypi.org")
 
         # ==================== FILE POLICY (ENFORCED via ptrace) ====================
         print("\n" + "=" * 60)
@@ -220,8 +231,8 @@ def main() -> None:
              "mkdir /etc/agentsh_dir")
         test("touch /tmp/agentsh_ok - SHOULD BE ALLOWED",
              "touch /tmp/agentsh_ok")
-        test("touch /root/workspace/agentsh_ok - SHOULD BE ALLOWED",
-             "touch /root/workspace/agentsh_ok")
+        test("touch /workspace/agentsh_ok - SHOULD BE ALLOWED",
+             "touch /workspace/agentsh_ok")
 
         # ==================== SUMMARY ====================
         print("\n" + "=" * 60)
@@ -229,13 +240,17 @@ def main() -> None:
         print("=" * 60)
         print(
             """
-    What this run proves:
-      [v] Capability discovery: agentsh detect reports 85/100, all backends
-          available (FUSE, Landlock, seccomp, eBPF, ptrace, cgroups v2)
+    What this run proves (agentsh v0.20.3 on tensorlake/ubuntu-systemd):
+      [v] Capability discovery: agentsh detect reports 80/100. File 25/25
+          (FUSE + seccomp-notify), Command 25/25 (seccomp-execve + ptrace),
+          Resource 15/15 (cgroups v2), Isolation 15/15 (capability-drop now
+          active - the workload runs non-root with all 41 caps dropped).
+          Network scores 0/20 only because this kernel lacks BTF for eBPF;
+          DNS-proxy enforcement still works (see below).
       [v] Command policy: sudo, su, kill -9 1, env+sudo, nice+sudo,
           absolute /usr/bin/sudo all blocked by block-shell-escape rule
-      [v] Network policy: evil.com blocked at DNS resolution; pypi.org
-          allowed
+      [v] Network policy: https://evil.com blocked by the agentsh DNS proxy;
+          https://pypi.org allowed
       [v] File policy: writes to /etc, /usr/bin denied at openat() syscall
           via the ptrace tracer. /etc/shadow and /etc/sudoers denied via
           deny-shadow-and-secrets rule. Workspace and /tmp writes allowed.

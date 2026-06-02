@@ -7,10 +7,11 @@ boots a new sandbox from the snapshot, and verifies:
   1. State persists (file content, installed package).
   2. Command-level agentsh policy is still enforcing (sudo still blocked).
 
-Note: file-level policy enforcement is not active for Tensorlake-spawned
-commands (see DETECT.md), so this demo focuses on the command-policy
-guarantee. The key claim is: the agentsh shim install + systemd service
-unit + policy file all survive snapshot/restore intact.
+Note: this demo asserts the command + network policy guarantees across
+snapshot/restore (sudo, kill -9 1, curl evil.com all still blocked). File-level
+policy is also enforced at runtime via ptrace (see DETECT.md); the key claim
+here is that the agentsh shim install + systemd service unit + policy file all
+survive snapshot/restore intact.
 
 Prerequisites:
     python build_image.py
@@ -26,13 +27,13 @@ import time
 
 from tensorlake.sandbox import SandboxClient
 
-IMAGE = "agentsh-sandbox-v0_19_2-i1"
+IMAGE = "agentsh-sandbox-v0_20_3-i1"
 
 AGENTSH_ENV = {
     "AGENTSH_SHIM_FORCE": "1",
     "AGENTSH_SERVER": "http://127.0.0.1:18080",
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "HOME": "/root",
+    "HOME": "/home/tl-user",
 }
 
 
@@ -118,7 +119,7 @@ def main() -> None:
         # Workspace file write via Tensorlake's API (bypasses shim, that's
         # fine for setup).
         sb_a.write_file(
-            "/root/workspace/snapshot_state.txt", b"snapshot test\n",
+            "/workspace/snapshot_state.txt", b"snapshot test\n",
         )
 
         print("[A4] Taking snapshot...")
@@ -145,7 +146,7 @@ def main() -> None:
         assert_allowed(
             sb_b,
             "snapshot_state.txt content",
-            "cat /root/workspace/snapshot_state.txt",
+            "cat /workspace/snapshot_state.txt",
             "snapshot test",
         )
         assert_allowed(

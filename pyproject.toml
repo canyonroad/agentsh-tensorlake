@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-    "tensorlake>=0.5.0",
+    # >=0.5.27: earlier SDKs reject the server's new 'local_ready' snapshot
+    # status with a pydantic ValidationError during image build.
+    "tensorlake>=0.5.27",
     "anthropic>=0.40.0",
 ]
 

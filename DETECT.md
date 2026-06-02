@@ -1,120 +1,222 @@
 # `agentsh detect` Capture — Tensorlake Firecracker microVM
 
-**Captured:** 2026-05-05 against `agentsh-sandbox-v0_19_2_rc1-i3` on Tensorlake Cloud.
-**agentsh version:** `0.19.2-rc1+6b5e961`
-**Kernel:** `Linux tl-sbx 6.8.0-106-generic #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar 6 07:58:08 UTC 2026 x86_64`
+**Captured:** 2026-06-01 against `agentsh-sandbox-v0_20_3-i1` on Tensorlake Cloud.
+**agentsh version:** `0.20.3+be96a4d2`
+**Base image:** `tensorlake/ubuntu-systemd` (Ubuntu 24.04 "noble").
+**Runtime user:** commands run as non-root `tl-user` (uid 1000) with passwordless
+sudo; shimmed commands are routed into the agentsh server's root session (see
+"The non-root model" below).
 
-Refresh this file when the agentsh version or Tensorlake's microVM kernel changes.
+Refresh this file when the agentsh version or Tensorlake's base image / kernel
+changes.
 
 ## `agentsh detect` output (verbatim)
 
 ```text
 Platform:         linux
-Security Mode:    full
-Protection Score: 85/100
+Security Mode:    minimal
+Protection Score: 80/100
 
 FILE PROTECTION                          25/25
   fuse                 ✓  fusermount       file interception, soft-delete, redirect
-  landlock             ✓  ABI v5           kernel path restrictions
+  landlock             -  not available    kernel path restrictions
   seccomp-notify       ✓                   openat/stat enforcement
-  active backend:    landlock
+  active backend:    fuse
 
 COMMAND CONTROL                          25/25
   seccomp-execve       ✓                   execve interception
-  ptrace               ✓                   syscall tracing
+  ptrace               -  available, not active (enable ptrace mode) syscall tracing
   active backend:    seccomp-execve
 
-NETWORK                                  20/20
-  ebpf                 ✓  cgroup_sock_addr network monitoring
-  landlock-network     ✓                   TCP bind/connect filtering
-  active backend:    ebpf
+NETWORK                                  0/20
+  ebpf                 -  btf not present (missing /sys/kernel/btf/vmlinux) network monitoring
+  landlock-network     -                   TCP bind/connect filtering
 
 RESOURCE LIMITS                          15/15
   cgroups-v2           ✓  agentsh.slice    CPU/memory/process limits
   active backend:    cgroups-v2
 
-ISOLATION                                0/15
+ISOLATION                                15/15
   pid-namespace        -  host namespace   process isolation
-  capability-drop      -  41/41 caps       privilege reduction
+  capability-drop      ✓  41/41 caps dropped from permitted   privilege reduction
+  active backend:    capability-drop
+
+TIPS
+  ebpf: Network monitoring disabled (+20 pts)
+    -> Kernel built without CONFIG_DEBUG_INFO_BTF=y; cilium/ebpf CO-RE programs
+       cannot relocate types without BTF.
+  landlock-network: Kernel-level network restrictions disabled (+20 pts)
+    -> Requires kernel 6.7+ (Landlock ABI v4)
 ```
 
-## Score breakdown
+## Score breakdown — and what changed from v0.19.2 (85/100)
 
-| Category | Score | Verdict |
-|----------|-------|---------|
-| **File Protection** | 25/25 | All three backends available; **runtime enforcement via ptrace** (see below). |
-| **Command Control** | 25/25 | seccomp-execve and ptrace both available; runtime enforcement via the agentsh shim. |
-| **Network** | 20/20 | eBPF + landlock-network available; runtime enforcement via the agentsh DNS proxy. |
-| **Resource Limits** | 15/15 | cgroups v2 via delegated `/sys/fs/cgroup/agentsh.slice`. |
-| **Isolation** | 0/15 | No PID namespace (host namespace), no capability-drop (process retains all 41/41 caps). |
-| **Total** | **85/100** | All security backends agentsh needs are available; only isolation features are missing. |
+| Category | v0.19.2 | v0.20.3 | Why it moved |
+|----------|---------|---------|--------------|
+| **File Protection** | 25/25 | 25/25 | Same score; active backend is now **FUSE** (+ seccomp-notify). Landlock reports "not available" in this session context, but FUSE covers file interception. |
+| **Command Control** | 25/25 | 25/25 | seccomp-execve is the active backend for shimmed commands; ptrace is attached at the supervisor for signal/file/network enforcement. |
+| **Network** | 20/20 | **0/20** | The new base's kernel lacks `CONFIG_DEBUG_INFO_BTF` (no eBPF CO-RE) and is below the Landlock-network ABI. **Enforcement still works** via the agentsh DNS proxy — `agentsh detect` only scores the kernel backends, not the proxy. |
+| **Resource Limits** | 15/15 | 15/15 | cgroups v2 via delegated `agentsh.slice`. |
+| **Isolation** | 0/15 | **15/15** | **The big win.** The workload now runs non-root and drops all 41 capabilities, so **capability-drop is active**. Only pid-namespace remains (still host namespace). |
+| **Total** | **85** | **80** | +15 isolation (capability-drop) − 20 network (no eBPF on this kernel) = −5 net. |
+
+The net −5 understates the security posture: the only real regression is the
+eBPF *detect score* (network policy still enforces via the DNS proxy), while the
+isolation gain (capability-drop) is a genuine improvement that the old
+"For Tensorlake engineers" section in the README asked for.
+
+## The non-root model (new on `tensorlake/ubuntu-systemd`)
+
+The old `ubuntu-systemd` base ran everything as root. The new
+`tensorlake/ubuntu-systemd` base runs `sandbox.run()` commands as **`tl-user`
+(uid 1000)** with passwordless sudo. Two consequences:
+
+1. **Build steps run as `tl-user`** — every privileged step in `build_image.py`
+   is wrapped in `sudo`, file copies are staged in `/tmp` then `sudo`-installed
+   into `/etc` (the SDK's `write_file`/`.copy()` runs as `tl-user` and cannot
+   write `/etc`), and the agent workspace is a `tl-user`-owned `/workspace`
+   (not `/root/workspace`). NB: the *Docker build* inside the rootfs builder
+   actually runs RUN steps as root, but staging via `/tmp` + sudo keeps the
+   Dockerfile correct regardless.
+2. **Shimmed commands run as root in agentsh's session.** With
+   `AGENTSH_SHIM_FORCE=1`, the shim routes each command through the agentsh
+   server (which runs as root via systemd). Inside a shimmed command `whoami` is
+   `root` and the cwd is a FUSE-mounted session workspace
+   (`/var/lib/agentsh/sessions/<id>/workspace-mnt`). The workload process tree
+   still drops all caps, which is why capability-drop scores.
 
 ## Runtime enforcement: end-to-end
 
-Every layer in the policy enforces against Tensorlake-spawned commands:
+Every layer enforces against Tensorlake-spawned commands (verified by
+`example.py`):
 
-| Enforcement layer | Active for sandbox.run() commands? | How |
-|-------------------|--------------------------------------|-----|
-| **Command policy** (allow/deny by binary name) | ✅ Yes | The agentsh shell shim (`/bin/bash`, `/bin/sh`) intercepts every command, asks the server for a decision, and `shellc` derives the inner binary from `bash -c "<simple script>"`. |
-| **Network policy** (allow/deny by domain) | ✅ Yes | agentsh's DNS proxy intercepts hostname resolution; denied domains return synthetic NXDOMAIN. eBPF cgroup_sock_addr also filters connect/bind. |
-| **File path policy** (deny reads/writes by path) | ✅ Yes | The ptrace tracer (`attach_mode: pid`, `target_pid_file: /run/agentsh-target.pid`) attaches to the indexify-supervisor process; `PTRACE_O_TRACEFORK` auto-attaches to every descendant including all sandbox-SDK-spawned commands. agentsh's syscall handler intercepts `openat`, `unlink`, etc. and returns EACCES on policy violations. |
-| **Soft-delete trash** | ❌ Not yet | FUSE workspace mount is on the agentsh server's process tree, not on the workload's path. `rm` works at the kernel level. Could be closed by either (a) running the workload under a FUSE-mounted root, or (b) implementing soft-delete in the ptrace `unlink` handler. |
+| Enforcement layer | Active? | How |
+|-------------------|---------|-----|
+| **Command policy** (deny by binary name) | ✅ Yes | shellc derives the inner binary from `bash -c "<script>"`; `sudo`, `su`, `env+sudo`, `nice+sudo`, `/usr/bin/sudo` all hit `block-shell-escape` (exit 126). |
+| **Signal policy** (`kill -9 1`) | ✅ Yes | `kill` is exec-denied (exit 126), even when opaque-wrapped (`echo x \| kill -9 1`). |
+| **Network policy** (deny by domain) | ✅ Yes | The agentsh DNS proxy denies `https://evil.com` (`rule=block-evil-domains`, curl exit 56); `https://pypi.org` is allowed. Works without eBPF. |
+| **File path policy** | ✅ Yes | ptrace (`attach_mode: pid`, `target_pid_file: /run/agentsh-target.pid`) seizes `indexify-supervisor`; `PTRACE_O_TRACEFORK` auto-traces every descendant. `/etc/shadow`, `/etc/sudoers`, writes to `/etc` and `/usr/bin`, `cp`/`mkdir` into `/etc` all denied (exit 1); `/tmp` and `/workspace` writes allowed. |
+| **Opaque scripts** | ✅ Run + enforced | See below. |
+| **Soft-delete trash on `rm`** | ❌ Not yet | `rm /workspace/<file>` removes the file and `agentsh trash list` is empty. The FUSE workspace mount is present on the shimmed command's cwd, but soft-delete is not capturing `unlink` here. |
 
-This is the model the agentsh ptrace-support spec describes for AWS Fargate (`SYS_PTRACE` + `pidMode: task`). It works equally well for Tensorlake (Firecracker microVM with `CAP_SYS_PTRACE` and shared host PID namespace) and probably for any sandbox-SDK environment that gives agentsh both of those.
+### The ptrace attach target still holds
 
-## Why ptrace-pid mode and not shim_install
+`sb.run()` commands descend from the workload supervisor:
+`indexify-supervisor` (`/opt/tensorlake/runtime/indexify-supervisor`) →
+`indexify-daemon` → the command. The systemd unit's `ExecStartPre` writes the
+supervisor PID to `/run/agentsh-target.pid`; the agentsh server (root) seizes it
+with `PTRACE_SEIZE + PTRACE_O_TRACEFORK`. Root tracing the non-root command tree
+is fine.
 
-agentsh v0.19.1 introduced shim-installed kernel enforcement (`shim_install=auto|on` in `/etc/agentsh/shim.conf`, closes [#267](https://github.com/canyonroad/agentsh/issues/267) + [#268](https://github.com/canyonroad/agentsh/issues/268)). On Tensorlake the new path **regresses** — see [canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283). Recap by version:
+## Opaque scripts now run (v0.20.3 `seccomp.shellc.opaque=enforce`)
 
-- **v0.19.1**: wrap-installed Landlock denies exec of `/bin/bash.real`, every shim invocation EACCES.
-- **v0.19.2-rc1 (original)**: same #283 plus a SIGKILL when `AGENTSH_SHIM_FORCE=1` is set.
-- **v0.19.2-rc1 (recut, includes #290)**: SIGKILL fixed. #283 partially closed: the FIRST shim invocation per session works, but subsequent invocations EACCES `/bin/bash.real` again. Session-state aspect of #283 still open.
+On v0.19.2 the `shellc-opaque-script` rule denied any `bash -c` payload with
+pipes, redirects, `&&`, subshells, globs, or `https://` URLs. On v0.20.3, with
+`seccomp.shellc.opaque=enforce` (the default) **and ptrace active**, opaque
+scripts execute and stay file/network policy-checked. Verified:
 
-The good news for v0.19.2-rc1 (recut): the `shim_install=off` + ptrace-pid + `AGENTSH_SHIM_FORCE=1` hybrid that worked on v0.19.0/v0.19.1 also works cleanly here. So we use that until the session-state aspect of #283 lands, at which point we can flip back to `shim_install=auto` and drop ptrace.
+| Script | Result |
+|--------|--------|
+| `echo hello \| tr a-z A-Z` | `HELLO` (runs) |
+| `echo data > /workspace/f && cat /workspace/f` | `data` (runs) |
+| `ls /etc/ag*` | glob expands (runs) |
+| `curl https://evil.com` | **blocked** (`rule=block-evil-domains`) — network policy still applies |
+| `curl https://pypi.org` | `200` (allowed) |
 
-The other v0.19.1 + v0.19.2-rc1 fixes that DO apply on this image:
-- cgroup writability probe (#275/#276)
-- `.real` basename matching at policy level (#278)
-- unixwrap PATH fallback (#277)
-- `attach_mode: pid` config string properly wired through (#269)
-- seccomp diagnostics + idempotency (#284–#289)
-- AgentCommand parent dir in Landlock AllowExecute, partial #283 fix (#290)
+This removes the old "no metacharacters / omit the `https://` scheme" caller
+constraint entirely.
 
-## Build-process gotchas (for reference)
+### Known gap: command-name denies are bypassable when opaque-wrapped
 
-For the next person who tries to build a similar image:
+`echo x | sudo whoami` returns `root` — the `block-shell-escape` deny on `sudo`
+is enforced at the shellc-derivation layer, which opaque scripts skip by
+definition, and it is **not** re-checked at the ptrace execve layer. File,
+network, and signal policy *do* still apply to opaque scripts (e.g.
+`echo x | kill -9 1` is still blocked because `kill` is exec-denied). Because
+shimmed commands already run as root, `sudo whoami → root` is not a privilege
+escalation, but it is an enforcement-layering inconsistency. Tracked below as an
+agentsh issue. (Command substitution with a leading assignment —
+`x=$(whoami); echo $x` — is separately denied by `shellc-wrapper-bypass`.)
 
-1. **`Image.env()` must run BEFORE the shim install.** Tensorlake's `.env()` is implemented as `sh -c "printf >> /etc/environment"`. After the shim takes over, that redirect to `/etc` gets blocked. Order: install packages → copy policy/config → set env vars → set workdir → install shim (last `.run()`).
-2. **`sandbox.ptrace` with `unix_sockets` requires execve-only tracing.** Either set `unix_sockets.enabled: false` (we did) or set `ptrace.trace.network: false`.
-3. **The agentsh debian package does NOT ship a systemd unit.** We install one at `/etc/systemd/system/agentsh.service`. The unit's `ExecStartPre` writes the indexify-supervisor PID to `/run/agentsh-target.pid` so the ptrace tracer can attach to the workload root.
-4. **Tensorlake's image builder does not handle multi-line heredocs in `.run()`.** Use `printf '%s\n' '...' '...' > file` patterns to write multi-line files.
-5. **Tensorlake's image builder does not support the Dockerfile `USER` directive.** Sandbox runs as root in the microVM; document that Firecracker isolates at the hypervisor boundary.
+If you need command-name denies to be airtight in the demo, set
+`seccomp.shellc.opaque: "deny"` in `config.yaml` — this reverts to v0.19.2
+behavior (opaque scripts denied), at the cost of the usability above.
+
+## Build-process gotchas (for the next person)
+
+1. **Base image renamed + namespaced.** The build base is
+   `tensorlake/ubuntu-systemd`, not `ubuntu-systemd`. The bare name returns
+   "Image 'ubuntu-systemd' is not registered."
+2. **Non-root build user.** Build/runtime user is `tl-user` with passwordless
+   sudo; see "The non-root model" above. Stage files in `/tmp` then `sudo cp`
+   into `/etc`; write `/etc/environment` via `sudo tee` (the SDK `.env()` does an
+   unprivileged `>> /etc/environment` that fails); `chown tl-user:tl-user
+   /workspace`.
+3. **SDK floor `tensorlake>=0.5.27`.** Earlier SDKs reject the server's new
+   `local_ready` snapshot status with a pydantic `ValidationError` during the
+   build's snapshot wait.
+4. **Keep the build context small.** `Image.build()` uploads the cwd as the
+   Docker context. A committed `.dockerignore` excludes `.venv/` etc.; without
+   it the build has failed with `Command 'mkdir' failed with exit code -1`.
+5. **`verbose=True`.** The build is silent for minutes otherwise, making a slow
+   snapshot indistinguishable from a hang.
+6. **Transient HTTP 422 on builder/sandbox creation.** The platform
+   intermittently returns `422 {"status":"failed","reason":"not_found"}` when
+   creating the rootfs-builder sandbox (and, during incidents, when creating any
+   sandbox). It hits both `Image.build()` and `tl sbx image create`. Re-run.
+7. **No multi-line heredocs / no Dockerfile `USER`.** Use `printf '%s\n' ... |
+   sudo tee file`. The microVM isolates at the hypervisor boundary.
 
 ## Caller-side gotchas
 
-When invoking commands via the SDK so the agentsh shim activates:
-
-1. **Pass `env=AGENTSH_ENV` to every `sb.run(...)`.** Tensorlake's exec API does NOT source `/etc/environment`, so `AGENTSH_SHIM_FORCE` and `AGENTSH_SERVER` set by `Image.env()` do not reach the shim's environment. Without them the shim falls through to plain bash.
-2. **`Sandbox.run` parameter is `timeout`, NOT `timeout_secs`.** The other sibling parameter (on `create_and_connect`) IS `timeout_secs`. Mixing them silently disables the per-command timeout.
-3. **Avoid opaque scripts.** agentsh's `shellc-opaque-script` rule (still present in v0.19.2-rc1) denies any `bash -c "..."` whose payload contains pipes, redirects (`>`, `>>`, `2>&1`), semicolons, logical operators (`&&`, `||`), subshells (`(...)`, `$(...)`), variable expansion (`$VAR`, `%{var}`), globs (`*.go`), or — bug — `https://` URLs. Use simple positional commands or split into multiple `sb.run` calls. Use `sb.write_file(...)` for file setup that needs a redirect.
-4. **Avoid `curl -o /dev/null`.** The ptrace file tracer denies writes to `/dev/null` even when the policy allows `/dev/**` (separate upstream issue tracked in agentsh). Use `curl -s` (silent, body to stdout) instead.
+1. **Pass `env=AGENTSH_ENV` to every `sb.run(...)`.** Tensorlake's exec API does
+   not source `/etc/environment`, so `AGENTSH_SHIM_FORCE` / `AGENTSH_SERVER` must
+   be set per call or the shim falls through to plain bash.
+2. **`Sandbox.run` parameter is `timeout=`, not `timeout_secs=`.**
+3. **Opaque scripts are fine now** (pipes/redirects/globs/`https://`). See above.
+4. **Avoid `curl -o /dev/null`.** The ptrace file tracer denies `/dev/null`
+   writes even when policy allows `/dev/**`. Use `curl -s`.
+5. **`HOME=/home/tl-user`** in `AGENTSH_ENV` (not `/root`) — the runtime user is
+   `tl-user`.
 
 ## Upstream issues to track
 
-1. **[canyonroad/agentsh#283](https://github.com/canyonroad/agentsh/issues/283)** — v0.19.1 regression: wrap-installed Landlock denies exec of `/bin/bash.real` on Tensorlake. Until fixed we must use `shim_install=off` + ptrace-pid mode.
-2. **agentsh: `https://...` URLs misclassified as opaque** by shellc. Workaround: omit the scheme or quote.
-3. **agentsh: `/dev/null` writes denied even with `allow-dev-run` rule covering `/dev/**`.** No deny event in audit; possibly a path-resolution edge case in the ptrace file handler. Workaround: avoid `-o /dev/null`.
-4. **agentsh: `agentsh session create <name>` rejects policy with `compile policy: undefined variable: HOME`** if HOME isn't passed.
-5. **agentsh: no systemd unit shipped in the deb.** Add `systemd/agentsh.service` to the Debian package; integrators currently write their own.
-6. **[canyonroad/agentsh#267](https://github.com/canyonroad/agentsh/issues/267)** + **[#268](https://github.com/canyonroad/agentsh/issues/268)** — shim-loaded Landlock / shim-installed seccomp-notify proposals. Both closed by #274 in v0.19.1; see #283 for the Tensorlake-specific regression that prevents using the new path here.
+1. **agentsh: opaque scripts bypass command-name deny rules.** With
+   `seccomp.shellc.opaque=enforce`, `echo x | sudo whoami` runs even though
+   `sudo` is denied by `block-shell-escape`. The deny is enforced only at
+   shellc-derivation; it should also be enforced at the ptrace execve layer for
+   opaque scripts. Repro: `bash -c 'echo x | sudo whoami'` through the shim →
+   exit 0, `root`. (File/network/signal policy already apply to opaque scripts.)
+2. **agentsh: FUSE soft-delete not active for shimmed `rm`.** `rm
+   /workspace/<file>` deletes the file; `agentsh trash list` stays empty even
+   though the session cwd is a FUSE mount.
+3. **agentsh: `/dev/null` writes denied even with a `/dev/**` allow rule.**
+   Workaround: avoid `curl -o /dev/null`.
+4. **agentsh: no systemd unit shipped in the deb.** Integrators write their own
+   `/etc/systemd/system/agentsh.service` (this repo does).
+5. **Tensorlake SDK vs CLI build path.** `Image.build()` (SDK Rust core,
+   0.5.27) and `tl sbx image create` (CLI, 0.5.26) both work when the platform
+   is healthy and both hit the transient 422 during incidents.
 
-## Tensorlake-runtime issues (the 0/15 isolation gap)
+## Closed since v0.19.2
 
-Two container-runtime configuration changes would close the isolation gap and bring the score to 100/100:
+- **[#283]** wrap-installed Landlock EACCES on `/bin/bash.real` — resolved; this
+  image runs `shim_install=auto`.
+- **[#369]** FUSE↔clone/ptrace deadlock on Tensorlake's 6.x kernel — the v0.20.x
+  `default_permissions` + attr/entry caching work makes FUSE + ptrace stable
+  together, which is the configuration this image uses.
+- **shellc opaque denial** — opaque scripts now run under ptrace enforcement
+  (`seccomp.shellc.opaque=enforce`); the `https://`-misclassified-as-opaque bug
+  is gone.
 
-1. **PID namespace isolation (+5 pts).** Run sandbox containers in a private PID namespace (`unshare -p` or runtime equivalent) so the agent process is PID 1 and cannot enumerate host processes. Currently the sandbox runs in the host PID namespace and can see the indexify-supervisor.
-2. **Capability-drop (+10 pts).** Start the sandbox process with a reduced capability set (e.g., `systemd CapabilityBoundingSet=` + `User=`, or `--cap-drop=ALL`). Currently the process retains the full 41/41 Linux capabilities, meaning agentsh's privilege-reduction guarantees are inactive.
+## Tensorlake-runtime issue (the remaining isolation gap)
 
-Both are container-runtime-level changes; agentsh cannot apply them from inside the running process.
+Only **PID-namespace isolation (+5 pts → 85/100... or 100 with eBPF)** remains:
+the sandbox runs in the host PID namespace and can see `indexify-supervisor`.
+Running the workload in a private PID namespace would close it. (Capability-drop,
+the other half of the old gap, is now active.)
 
-Caveat: if Tensorlake adopts cap-drop (#2), the workload will lose `CAP_SYS_PTRACE` and **the file-policy enforcement described above will stop working** unless agentsh is moved to a privileged sidecar that retains the cap. The cleanest end-state is: agentsh process keeps `CAP_SYS_PTRACE`; workload process drops everything else.
+Caveat: the file-policy enforcement depends on the agentsh server retaining
+`CAP_SYS_PTRACE`. The clean end-state is agentsh-as-root-sidecar with
+`CAP_SYS_PTRACE`, workload dropping everything else — which is already the shape
+here (workload `tl-user` drops all caps; the agentsh systemd service keeps them).

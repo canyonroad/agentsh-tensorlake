@@ -1,5 +1,5 @@
 # agentsh server configuration for Tensorlake sandbox
-# Updated for agentsh v0.19.2
+# Updated for agentsh v0.20.3
 # Policy-based security mode (relies on default.yaml for enforcement)
 
 server:
@@ -40,7 +40,7 @@ audit:
     max_age_days: 90
 
 # =============================================================================
-# SECURITY CONFIGURATION (v0.19.2)
+# SECURITY CONFIGURATION (v0.20.3)
 # =============================================================================
 
 sandbox:
@@ -65,16 +65,36 @@ sandbox:
       enabled: true
       enforce_without_fuse: true
       intercept_metadata: true
+    # v0.20.3 (#378): how the shim handles opaque `bash -c "..."` payloads
+    # that shellc can't statically resolve to a single binary (pipes,
+    # redirects, &&, $(...), globs, https:// URLs). "enforce" (the default)
+    # RUNS opaque scripts whenever per-exec enforcement is active - which it
+    # is here, because ptrace traces execve/openat/connect on every spawned
+    # command. So opaque scripts still get full kernel-level policy, and
+    # callers no longer have to decompose every pipeline into simple commands.
+    # Set "deny" to refuse opaque scripts outright, or "allow" to run them
+    # even without per-exec enforcement (accepts a bypass risk).
+    shellc:
+      opaque: "enforce"
 
   # FUSE filesystem interception with deferred mounting
   fuse:
     enabled: true
     deferred: true
     deferred_marker_file: "/dev/fuse"
+    # v0.20.3 (#314/#369): raise the kernel-side per-mount async request queue
+    # depth (FUSE_INIT max_background, default 12). More headroom for the FUSE
+    # daemon under the heavy ptrace+seccomp syscall traffic this config
+    # generates; part of what keeps the FUSE<->clone path from stalling on
+    # Tensorlake's 6.12.x kernel. 32-128 is the tuned range.
+    max_background: 64
     audit:
       enabled: true
       mode: "soft_delete"
-      trash_path: "/root/.agentsh_trash"
+      # Root-owned trash dir (the agentsh server runs as root via systemd).
+      # The new tensorlake/ubuntu-systemd base runs workloads as tl-user, so
+      # /root is no longer a safe default here.
+      trash_path: "/var/lib/agentsh/trash"
 
   # Unix socket wrapper - disabled because ptrace with network tracing
   # requires this off (otherwise: "sandbox.ptrace with unix_sockets requires
@@ -101,7 +121,7 @@ sandbox:
   # target_pid_file points at indexify-supervisor PID, so PTRACE_SEIZE +
   # PTRACE_O_TRACEFORK auto-trace every descendant - including commands
   # spawned by Tensorlake's exec API outside the agentsh process tree.
-  # v0.19.2 (recut, #290 + #291) made shim_install=auto installable,
+  # v0.20.3 made shim_install=auto the stable path on Tensorlake (#283),
   # but the shim alone misses signal-blocking (kill -9 1) and network-
   # proxy denials (curl evil.com) - those still need the ptrace+eBPF
   # tracer. Hybrid (auto + ptrace-pid) is the working configuration.

@@ -1,0 +1,15 @@
+# Keep the Tensorlake image build context small. The SDK's image.build()
+# uses the current directory as the Docker build context; without this, the
+# 100MB+ .venv and other cruft get uploaded to the rootfs builder, which has
+# caused the build to fail (e.g. "Command 'mkdir' failed with exit code -1").
+# Only default.yaml and config.yaml are actually COPY'd into the image.
+.venv/
+.git/
+.tensorlake/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+docs/
+*.md
+*.snapshot.json
