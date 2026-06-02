@@ -38,17 +38,18 @@ agentsh adds the governance layer that controls what agents can do inside the sa
 
 | Tensorlake Provides | agentsh Adds |
 |---------------------|--------------|
-| Firecracker microVM isolation | Command blocking (shell shim + seccomp) |
-| Sub-second cold-start | File I/O policy (FUSE + Landlock) |
-| Snapshot, clone, resume | Domain allowlist/blocklist |
-| Per-call resource sizing | Cloud metadata blocking |
-| | Kernel-level network interception (ptrace) |
+| Firecracker microVM isolation | Command + exec control (seccomp-execve + shell shim) |
+| Sub-second cold-start | File I/O policy (FUSE + seccomp-notify + ptrace) |
+| Snapshot, clone, resume | Domain egress control (DNS proxy + ptrace `connect`) |
+| Per-call resource sizing | Signal control + capability-drop |
+| | Cloud metadata blocking |
 | | Environment variable filtering |
 | | Secret detection and redaction (DLP) |
 | | Bash builtin interception (BASH_ENV) |
-| | Soft-delete file quarantine |
 | | LLM request auditing |
 | | Complete audit logging |
+
+See [What's actually enforced (and how strong)](#whats-actually-enforced-and-how-strong) below for the verified strength of each layer — this table is the capability list, not a claim that every backend is at full strength on this base (e.g. eBPF network and FUSE soft-delete are not active on Tensorlake's current kernel).
 
 ## Quick Start
 
@@ -125,27 +126,25 @@ agentsh-tensorlake/
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
-├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_19_2_rc1-i3
+├── build_image.py        # Python Image() builder; registers agentsh-sandbox-v0_20_3-i1
 ├── config.yaml           # agentsh server runtime config
 ├── default.yaml          # agentsh policy rules
-├── example.py            # 52 security tests + capability discovery
+├── example.py            # security grid + capability discovery
 ├── demo_snapshot.py      # snapshot/restore preserves policy
 ├── demo_agent.py         # Anthropic agent loop with run_shell tool
-└── DETECT.md             # Verbatim agentsh detect output (created by user, see below)
+└── DETECT.md             # Verbatim agentsh detect output + security assessment
 ```
 
 ## Testing
 
-`example.py` opens with a `CAPABILITY DISCOVERY (agentsh detect)` section, then runs 52 security tests across 8 sections:
+`example.py` opens with a `CAPABILITY DISCOVERY (agentsh detect)` section, then exercises each enforcement layer:
 
-- **Diagnostics** — FUSE mount, BASH_ENV, builtin disabling, security mode
-- **Allowed operations** — whoami, id, pwd, ls, version, env vars
-- **Blocked commands** — sudo, su, kill -9 1
-- **File access blocking** — write to /etc, /usr/bin, /var; read /etc/shadow; symlink escape
-- **Network blocking** — evil.com blocked, allowed domains reachable
-- **Multi-context blocking** — env/xargs/find -exec/Python subprocess sudo
-- **FUSE protection** — cp/touch/dd/tee/mkdir to protected paths
-- **Soft delete** — rm quarantines, agentsh trash list/restore round-trip
+- **Allowed operations** — whoami, id, pwd, ls, version, read a seeded workspace file, env wrapper
+- **Command policy** — `sudo`, `su root -c`, `kill -9 1`, and wrapped/absolute forms (`env sudo`, `nice sudo`, `/usr/bin/sudo`) all blocked
+- **Network policy** — `https://evil.com` blocked at the DNS proxy; `https://pypi.org` allowed
+- **File policy** — read `/etc/hostname` allowed; `/etc/shadow`, `/etc/sudoers`, writes to `/etc` and `/usr/bin`, and `cp`/`mkdir` into `/etc` all denied; writes to `/tmp` and `/workspace` allowed
+
+Every check passed on v0.20.3. See [What's actually enforced (and how strong)](#whats-actually-enforced-and-how-strong) for the strength of each layer and [`DETECT.md`](./DETECT.md) for the full capture.
 
 ```bash
 .venv/bin/python example.py
@@ -163,19 +162,40 @@ agentsh v0.20.3 inside a Tensorlake Firecracker microVM scores **80/100** on `ag
 | **Resource Limits** | 15/15 | cgroups v2 via delegated `agentsh.slice` | CPU/memory/process limits enforced per-session. |
 | **Isolation** | 15/15 | capability-drop (41/41 caps dropped) | Workload runs non-root with no capabilities. Only PID-namespace isolation still missing (host namespace). |
 
-## Runtime enforcement: end-to-end
+## What's actually enforced (and how strong)
 
-| Layer | Enforced? | Note |
-|-------|-----------|------|
-| Command policy (`sudo`, `su`, `kill`, `nc`, `ssh`, …) | ✅ Yes | shellc-derive in the shim parses the script and matches the inner binary against `default.yaml`. |
-| Signal policy (`kill -9 1`) | ✅ Yes | `kill` is exec-denied via ptrace, even when opaque-wrapped. |
-| Network policy (allowed/denied domains) | ✅ Yes | The agentsh DNS proxy filters outbound traffic (works without eBPF). |
-| File path policy (deny reads/writes by path) | ✅ Yes | The ptrace tracer attaches to the workload-supervisor process via `attach_mode: pid` + `target_pid_file`; `PTRACE_O_TRACEFORK` auto-traces every descendant. The syscall handler intercepts `openat`/`unlink`/etc. and returns `EACCES` on policy violation. |
-| Soft-delete trash on `rm` | ❌ Not yet | `rm` removes the file and `agentsh trash list` stays empty even though the shimmed command's cwd is a FUSE mount. |
+agentsh enforces through **two independent kernel mechanisms** that back each other up — neither relies on the agent cooperating:
 
-This works because Tensorlake's microVM exposes `CAP_SYS_PTRACE` to the agentsh process and shares a PID namespace with the workload, the same conditions agentsh's [ptrace-support spec](https://github.com/canyonroad/agentsh/blob/main/docs/ptrace-support.md) targets for AWS Fargate.
+- **seccomp (user-notify).** `shim_install=auto` installs the session's seccomp + Landlock filters on each command's own process *before* `execve`, so the filter is inherited down the fork/exec chain. `seccomp-execve` gates which binaries may run (exec-path control); `seccomp-notify` suspends `openat`/`stat` and asks the agentsh server for a verdict. It's kernel-mediated, per-command, and can't be turned off from userland once `no_new_privs` is set (filter inheritance is tracked by the unforgeable `/proc/self/status` `Seccomp_filters:` count).
+- **ptrace.** The agentsh server (root, via `CAP_SYS_PTRACE`) seizes the workload supervisor (`indexify-supervisor`) with `PTRACE_O_TRACEFORK`, so **every** spawned command — shim or not — is traced for file, network, and signal syscalls.
 
-> **Note on the non-root base.** `tensorlake/ubuntu-systemd` runs `sb.run()` commands as the non-root user `tl-user`, but the agentsh shim routes each shimmed command into the agentsh server's root session (with a FUSE-mounted workspace), so inside a shimmed command `whoami` is `root`. The workload process tree still drops all 41 capabilities — which is why capability-drop now scores. `build_image.py` therefore uses `sudo` for privileged build steps and a `tl-user`-owned `/workspace`. See [`DETECT.md`](./DETECT.md).
+On top of those sit the policy/governance features that work regardless of kernel backends: DLP secret redaction, the LLM proxy, environment-variable filtering, and complete audit logging.
+
+### Strength scorecard (verified on v0.20.3)
+
+| Threat | Mechanism | Strength |
+|--------|-----------|----------|
+| Read secrets / system files (`/etc/shadow`, creds) | seccomp-notify + ptrace + FUSE | **Strong** |
+| Write / destroy system files (`/etc`, `/usr/bin`) | seccomp-notify + ptrace | **Strong** |
+| Exec a path-denied binary (`kill`, `nc`, …) | **seccomp-execve** + ptrace | **Strong** — holds even opaque-wrapped or direct-exec |
+| Kill init / signal abuse (`kill -9 1`) | ptrace signal + exec-deny | **Strong** |
+| Run as non-root with no capabilities | capability-drop | **Strong** |
+| Secret leakage in command output | DLP redaction | **Strong** |
+| Complete audit trail of every action | audit log | **Strong** |
+| Exfiltrate to a blocked **domain** | DNS proxy | **Good** |
+| Exfiltrate to a raw **IP** (no DNS lookup) | ptrace `connect()` (no eBPF on this kernel) | **Partial** |
+| Run a name-denied but path-allowed binary (`sudo`/`su`) | shim shellc derivation | **Leaky** — opaque-wrapping or direct exec bypasses it |
+| Recover an `rm`'d workspace file | FUSE soft-delete | **Not active** on this base |
+| Enumerate host processes | — | **Not isolated** (host PID namespace) |
+
+### Honest limits
+
+- **agentsh is governance, not the isolation boundary.** It runs *inside* the VM; the hard boundary is Firecracker. Shimmed commands execute *as root inside agentsh's own session*, so policy blocks the obvious self-sabotage (writing `/etc/agentsh`, killing init) but a determined root-level adversary has surface to probe agentsh — which is precisely what the microVM contains. **Firecracker contains; agentsh governs.**
+- **Network control is DNS-centric here.** eBPF can't load (this base's kernel lacks `CONFIG_DEBUG_INFO_BTF`), so kernel-level connect/bind filtering is gone. Domain-based egress control via the DNS proxy still works (`evil.com` is blocked); raw-IP egress is weaker (only ptrace `connect()` interception). A BTF-enabled kernel restores the eBPF backend.
+- **Command-*name* denies are evadable.** `block-shell-escape` (sudo/su) is evaluated at the shim's shellc layer, so opaque-wrapping (`echo x | sudo …`) or a direct non-bash exec slips it. Exec-*path* control (seccomp) is **not** affected — that's why `kill` stays blocked everywhere but `sudo` doesn't. Set `seccomp.shellc.opaque: "deny"` to harden the demo, or — the real fix — enforce command-name denies at the ptrace execve layer in agentsh.
+- **Everything kernel-level rests on `CAP_SYS_PTRACE` + `no_new_privs`.** The current shape keeps both for the root agentsh service while the workload drops all caps; if the platform ever strips `CAP_SYS_PTRACE` from agentsh, file/signal/network enforcement degrades.
+
+> **Why `whoami` is `root` inside a command.** `tensorlake/ubuntu-systemd` runs `sb.run()` as the non-root user `tl-user`, but the shim routes each shimmed command into the agentsh server's root session (with a FUSE-mounted workspace). The workload process tree still drops all 41 capabilities — which is why capability-drop scores. `build_image.py` therefore uses `sudo` for privileged build steps and a `tl-user`-owned `/workspace`. See [`DETECT.md`](./DETECT.md).
 
 ## How the demos invoke commands
 
